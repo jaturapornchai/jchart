@@ -1,0 +1,19 @@
+# JChart — Quant Chart & Price Forecast Terminal
+
+> Educational crypto charting and statistical price projection terminal powered by a real-time Perpetual Futures OHLCV market feed.
+
+## Core Capabilities
+- Interactive Candlestick Chart (`lightweight-charts@5.3.0`) with Volume, EMA 9/21, EMA 20 / SMA 50, Linear Regression Channel (LRC Auto / 20–300 ±2σ), Donchian Breakout/Breakdown, RSI(14), and Regular RSI Divergence detection.
+- Quantitative Ensemble Price Forecast (`+12`, `+24`, `+48`, `+72` bars) combining:
+  1. Pattern Analog Matching (Z-normalized log-return cosine/Pearson matching)
+  2. Damped Holt Double Exponential Smoothing
+  3. Linear Regression Channel (LRC) Projection
+  4. Mean-Reversion / Momentum Regime Drift
+- Uncertainty Cones (`P10–P90` and `P25–P75`) in log-price space and real Walk-Forward Backtest metrics (Direction Hit Rate, MAPE vs Naive Baseline, 80% Band Coverage).
+- Live Market Scanner (760+ Perpetual pairs, 1 row/coin, sortable 8 columns including Technical Advice signal, resizable columns, star watchlist, recent history, and full workspace persistence).
+- All forecasts are mathematical projections for educational study only, not investment advice.
+
+## Key Endpoints
+- `/` — Full-screen interactive chart & forecast terminal
+- `/api/klines?symbol=BTCUSDT&interval=1h&limit=1500` — Perpetual Futures candlestick feed (`15m`/`1h`/`4h`/`1d`)
+- `/api/symbols` — Active USDT-margined Perpetual pairs sorted by 24h quote volume
