@@ -1,4 +1,12 @@
-import { coinFromSymbol, normalizeSymbol, type Candle, type KlineInterval } from "./indicators.ts";
+import {
+  coinFromSymbol,
+  MARKET_TYPES,
+  normalizeMarketType,
+  normalizeSymbol,
+  type Candle,
+  type KlineInterval,
+  type MarketType,
+} from "./indicators.ts";
 
 export interface ClickHouseConfig {
   host: string;
@@ -31,6 +39,11 @@ export interface ClickHouseSymbolTicker {
   adviceLabel: string;
   adviceScore: number;
   adviceReason: string;
+  fundingRatePct?: number | null;
+  dailyFundingPct?: number | null;
+  nextFundingTimeMs?: number | null;
+  basisPct?: number | null;
+  isSqueeze?: boolean;
 }
 
 const DB_NAME_RE = /^[A-Za-z0-9_]+$/;
@@ -111,12 +124,21 @@ export function calcLookbackDays(interval: KlineInterval, limit: number): number
   }
 }
 
+function resolveAllowlistedMarket(market: MarketType | undefined): MarketType {
+  const safe = normalizeMarketType(market);
+  if (!safe || !(MARKET_TYPES as readonly string[]).includes(safe)) {
+    throw new Error(`Invalid market: ${String(market)}`);
+  }
+  return safe;
+}
+
 export function buildOhlcvSql(
   database: string,
   interval: KlineInterval,
-  opts: { hasBefore?: boolean; bounded?: boolean } = {},
+  opts: { hasBefore?: boolean; bounded?: boolean; market?: MarketType } = {},
 ): string {
   const db = DB_NAME_RE.test(database) ? database : "altcoin";
+  const safeMarket = resolveAllowlistedMarket(opts.market);
   const hasBefore = Boolean(opts.hasBefore);
   const bounded = opts.bounded !== false;
 
@@ -126,17 +148,18 @@ export function buildOhlcvSql(
 
   if (interval === "15m") {
     return `
-      SELECT ts, o, hi, lo, c, vol
+      SELECT ts, o, hi, lo, c, vol, tb_vol
       FROM (
         SELECT
           toUnixTimestamp(open_time) AS ts,
-          toString(any(open)) AS o,
-          toString(any(high)) AS hi,
-          toString(any(low)) AS lo,
-          toString(any(close)) AS c,
-          toString(any(volume)) AS vol
+          toString(argMax(open, ingested_at)) AS o,
+          toString(argMax(high, ingested_at)) AS hi,
+          toString(argMax(low, ingested_at)) AS lo,
+          toString(argMax(close, ingested_at)) AS c,
+          toString(argMax(volume, ingested_at)) AS vol,
+          toString(coalesce(argMax(taker_buy_base_volume, ingested_at), 0)) AS tb_vol
         FROM ${db}.ohlcv
-        WHERE market = 'um_futures'
+        WHERE market = '${safeMarket}'
           AND interval = '15m'
           AND symbol = {sym:String}
           ${upperClause}
@@ -157,7 +180,7 @@ export function buildOhlcvSql(
         : "toStartOfDay(open_time)";
 
   return `
-    SELECT toUnixTimestamp(bucket) AS ts, o, hi, lo, c, vol
+    SELECT toUnixTimestamp(bucket) AS ts, o, hi, lo, c, vol, tb_vol
     FROM (
       SELECT
         ${bucketExpr} AS bucket,
@@ -165,17 +188,19 @@ export function buildOhlcvSql(
         toString(max(h15)) AS hi,
         toString(min(l15)) AS lo,
         toString(argMax(c15, open_time)) AS c,
-        toString(sum(v15)) AS vol
+        toString(sum(v15)) AS vol,
+        toString(sum(tb15)) AS tb_vol
       FROM (
         SELECT
           open_time,
-          any(open) AS o15,
-          any(high) AS h15,
-          any(low) AS l15,
-          any(close) AS c15,
-          any(volume) AS v15
+          argMax(open, ingested_at) AS o15,
+          argMax(high, ingested_at) AS h15,
+          argMax(low, ingested_at) AS l15,
+          argMax(close, ingested_at) AS c15,
+          argMax(volume, ingested_at) AS v15,
+          coalesce(argMax(taker_buy_base_volume, ingested_at), 0) AS tb15
         FROM ${db}.ohlcv
-        WHERE market = 'um_futures'
+        WHERE market = '${safeMarket}'
           AND interval = '15m'
           AND symbol = {sym:String}
           ${upperClause}
@@ -190,8 +215,9 @@ export function buildOhlcvSql(
   `.trim();
 }
 
-export function buildSymbols24hSql(database: string): string {
+export function buildSymbols24hSql(database: string, market: MarketType = "um_futures"): string {
   const db = DB_NAME_RE.test(database) ? database : "altcoin";
+  const safeMarket = resolveAllowlistedMarket(market);
   return `
     SELECT
       symbol,
@@ -211,15 +237,15 @@ export function buildSymbols24hSql(database: string): string {
       SELECT
         symbol,
         open_time,
-        any(open) AS o15,
-        any(high) AS h15,
-        any(low) AS l15,
-        any(close) AS c15,
-        coalesce(any(quote_volume), 0) AS qv15,
-        coalesce(any(taker_buy_quote_volume), 0) AS tb15,
-        coalesce(any(trade_count), 0) AS tc15
+        argMax(open, ingested_at) AS o15,
+        argMax(high, ingested_at) AS h15,
+        argMax(low, ingested_at) AS l15,
+        argMax(close, ingested_at) AS c15,
+        coalesce(argMax(quote_volume, ingested_at), 0) AS qv15,
+        coalesce(argMax(taker_buy_quote_volume, ingested_at), 0) AS tb15,
+        coalesce(argMax(trade_count, ingested_at), 0) AS tc15
       FROM ${db}.ohlcv
-      WHERE market = 'um_futures'
+      WHERE market = '${safeMarket}'
         AND interval = '15m'
         AND open_time >= now() - INTERVAL 24 HOUR
         AND endsWith(symbol, 'USDT')
@@ -324,7 +350,7 @@ export function computeTickerAdvice(input: TickerAdviceInput): TickerAdvice {
 }
 
 /**
- * Parse ClickHouse TSV rows `[tsSec, open, high, low, close, volume]` into ascending deduplicated Candle[].
+ * Parse ClickHouse TSV rows `[tsSec, open, high, low, close, volume(, takerBuyVolume)]` into ascending deduplicated Candle[].
  */
 export function parseClickHouseCandles(rows: readonly (readonly string[])[]): Candle[] {
   const byTime = new Map<number, Candle>();
@@ -349,16 +375,35 @@ export function parseClickHouseCandles(rows: readonly (readonly string[])[]): Ca
       continue;
     }
     const time = Math.floor(rawTime);
-    byTime.set(time, { time, open, high, low, close, volume });
+    const candle: Candle = { time, open, high, low, close, volume };
+    if (row.length >= 7) {
+      const tb = Number(row[6]);
+      if (Number.isFinite(tb) && tb >= 0) {
+        candle.takerBuyVolume = tb;
+      }
+    }
+    byTime.set(time, candle);
   }
   return Array.from(byTime.values()).sort((a, b) => a.time - b.time);
 }
 
+export interface SymbolBaseMetrics {
+  ticker: ClickHouseSymbolTicker;
+  open24h: number;
+  open1h: number;
+  open4h: number;
+  high24h: number;
+  low24h: number;
+  prevHi23h: number;
+  prevLo23h: number;
+  sma24h: number;
+}
+
 /**
- * Parse ClickHouse 24h symbol rows (supports legacy 4-col, 9-col, and full 13-col signal format).
+ * Parse ClickHouse 24h symbol rows with base anchors for live-price overlay and sorted by quoteVolume desc.
  */
-export function parseClickHouseSymbols(rows: readonly (readonly string[])[]): ClickHouseSymbolTicker[] {
-  const out: ClickHouseSymbolTicker[] = [];
+export function parseClickHouseSymbolBases(rows: readonly (readonly string[])[]): SymbolBaseMetrics[] {
+  const out: SymbolBaseMetrics[] = [];
   for (const row of rows) {
     if (row.length < 4) continue;
     const symbol = normalizeSymbol(row[0]);
@@ -388,12 +433,20 @@ export function parseClickHouseSymbols(rows: readonly (readonly string[])[]): Cl
       continue;
     }
 
+    const safeOpen1h = Number.isFinite(open1h) && open1h > 0 ? open1h : 0;
+    const safeOpen4h = Number.isFinite(open4h) && open4h > 0 ? open4h : 0;
+    const safeHi24 = Number.isFinite(high24h) && high24h > 0 ? high24h : 0;
+    const safeLo24 = Number.isFinite(low24h) && low24h > 0 ? low24h : 0;
+    const safePrevHi23 = Number.isFinite(prevHi23h) && prevHi23h > 0 ? prevHi23h : 0;
+    const safePrevLo23 = Number.isFinite(prevLo23h) && prevLo23h > 0 ? prevLo23h : 0;
+    const safeSma24 = Number.isFinite(sma24h) && sma24h > 0 ? sma24h : 0;
+
     const priceChangePercent = ((lastPrice - open24h) / open24h) * 100;
-    const change1hPct = Number.isFinite(open1h) && open1h > 0 ? ((lastPrice - open1h) / open1h) * 100 : 0;
-    const change4hPct = Number.isFinite(open4h) && open4h > 0 ? ((lastPrice - open4h) / open4h) * 100 : 0;
+    const change1hPct = safeOpen1h > 0 ? ((lastPrice - safeOpen1h) / safeOpen1h) * 100 : 0;
+    const change4hPct = safeOpen4h > 0 ? ((lastPrice - safeOpen4h) / safeOpen4h) * 100 : 0;
     const range24hPct =
-      Number.isFinite(low24h) && Number.isFinite(high24h) && low24h > 0 && high24h >= low24h
-        ? ((high24h - low24h) / low24h) * 100
+      safeLo24 > 0 && safeHi24 >= safeLo24
+        ? ((safeHi24 - safeLo24) / safeLo24) * 100
         : 0;
     const buyRatioPct =
       (is13 || is9) && Number.isFinite(tb24h) && quoteVolume > 0
@@ -407,24 +460,44 @@ export function parseClickHouseSymbols(rows: readonly (readonly string[])[]): Cl
       change4hPct,
       change24hPct: priceChangePercent,
       buyRatioPct,
-      sma24h: Number.isFinite(sma24h) && sma24h > 0 ? sma24h : 0,
-      prevHi23h: Number.isFinite(prevHi23h) && prevHi23h > 0 ? prevHi23h : 0,
-      prevLo23h: Number.isFinite(prevLo23h) && prevLo23h > 0 ? prevLo23h : 0,
+      sma24h: safeSma24,
+      prevHi23h: safePrevHi23,
+      prevLo23h: safePrevLo23,
     });
 
+    const isSqueeze = range24hPct > 0 && range24hPct <= 3.8;
+
     out.push({
-      symbol,
-      coin: coinFromSymbol(symbol),
-      lastPrice,
-      priceChangePercent,
-      change1hPct,
-      range24hPct,
-      quoteVolume,
-      buyRatioPct,
-      tradeCount24h,
-      ...advice,
+      ticker: {
+        symbol,
+        coin: coinFromSymbol(symbol),
+        lastPrice,
+        priceChangePercent,
+        change1hPct,
+        range24hPct,
+        quoteVolume,
+        buyRatioPct,
+        tradeCount24h,
+        isSqueeze,
+        ...advice,
+      },
+      open24h,
+      open1h: safeOpen1h,
+      open4h: safeOpen4h,
+      high24h: safeHi24,
+      low24h: safeLo24,
+      prevHi23h: safePrevHi23,
+      prevLo23h: safePrevLo23,
+      sma24h: safeSma24,
     });
   }
-  out.sort((a, b) => b.quoteVolume - a.quoteVolume);
+  out.sort((a, b) => b.ticker.quoteVolume - a.ticker.quoteVolume);
   return out;
+}
+
+/**
+ * Parse ClickHouse 24h symbol rows (supports legacy 4-col, 9-col, and full 13-col signal format).
+ */
+export function parseClickHouseSymbols(rows: readonly (readonly string[])[]): ClickHouseSymbolTicker[] {
+  return parseClickHouseSymbolBases(rows).map((b) => b.ticker);
 }

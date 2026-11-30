@@ -1,16 +1,35 @@
 import {
   buildSymbols24hSql,
   getClickHouseConfig,
-  parseClickHouseSymbols,
+  parseClickHouseSymbolBases,
   queryClickHouseTsv,
   type ClickHouseSymbolTicker,
+  type SymbolBaseMetrics,
 } from "./clickhouse.ts";
+import {
+  getCachedBulkFunding,
+  getCachedBulkFundingSnapshot,
+  refreshBulkFunding,
+} from "./derivativesFeed.ts";
+import { normalizeMarketType, type MarketType } from "./indicators.ts";
+import {
+  getCachedLive24hSnapshot,
+  getCachedLiveTickerSnapshot,
+  getLive24hSnapshot,
+  getLiveTickerSnapshot,
+  patchSymbolWithHybridLive,
+  type Live24hSnapshot,
+  type LiveTickerSnapshot,
+} from "./liveTickerOverlay.ts";
 
-export const SYMBOLS_FRESH_TTL_MS = 12_000;
+export const SYMBOLS_FRESH_TTL_MS = 3_000;
+export const SYMBOLS_BASE_TTL_MS = 30_000;
 export const SYMBOLS_STALE_TTL_MS = 600_000;
 
 export interface SymbolsSnapshot {
+  market: MarketType;
   updatedAt: number;
+  baseUpdatedAt: number;
   source: "market_feed";
   symbols: ClickHouseSymbolTicker[];
   etag: string;
@@ -18,51 +37,222 @@ export interface SymbolsSnapshot {
   jsonStale: string;
 }
 
+interface SymbolsBaseCache {
+  updatedAt: number;
+  rows: SymbolBaseMetrics[];
+}
+
+interface MarketSymbolsSlot {
+  base: SymbolsBaseCache | null;
+  baseInflight: Promise<SymbolsBaseCache> | null;
+  snapshot: SymbolsSnapshot | null;
+  overlayKey: string;
+  inflight: Promise<SymbolsSnapshot> | null;
+}
+
 const globalSymbolsStore = globalThis as typeof globalThis & {
-  __jcSymbolsSnapshot?: SymbolsSnapshot | null;
-  __jcSymbolsInflight?: Promise<SymbolsSnapshot> | null;
+  __jcSymbolsByMarket?: Map<MarketType, MarketSymbolsSlot>;
 };
+
+function getMarketSlot(market: MarketType): MarketSymbolsSlot {
+  if (!globalSymbolsStore.__jcSymbolsByMarket) {
+    globalSymbolsStore.__jcSymbolsByMarket = new Map();
+  }
+  let slot = globalSymbolsStore.__jcSymbolsByMarket.get(market);
+  if (!slot) {
+    slot = {
+      base: null,
+      baseInflight: null,
+      snapshot: null,
+      overlayKey: "",
+      inflight: null,
+    };
+    globalSymbolsStore.__jcSymbolsByMarket.set(market, slot);
+  }
+  return slot;
+}
 
 /** Pre-serialize a market snapshot once so concurrent GET /api/symbols hits incur 0ms JSON serialization. */
 export function buildSymbolsSnapshot(
   symbols: ClickHouseSymbolTicker[],
   updatedAt = Date.now(),
+  baseUpdatedAt = updatedAt,
+  etagVersion?: string,
+  market: MarketType = "um_futures",
 ): SymbolsSnapshot {
+  const safeMarket = normalizeMarketType(market) ?? "um_futures";
   const safeTs = Math.max(0, Math.round(updatedAt));
-  const etag = `W/"sym-${safeTs}-${symbols.length}"`;
+  const safeBaseTs = Math.max(0, Math.round(baseUpdatedAt));
+  const ver = etagVersion ?? `${safeTs}`;
+  const etag = `W/"sym-${safeMarket}-${ver}-${symbols.length}"`;
   return {
+    market: safeMarket,
     updatedAt: safeTs,
+    baseUpdatedAt: safeBaseTs,
     source: "market_feed",
     symbols,
     etag,
-    jsonHit: JSON.stringify({ updatedAt: safeTs, source: "market_feed", symbols, cache: "HIT" }),
-    jsonStale: JSON.stringify({ updatedAt: safeTs, source: "market_feed", symbols, cache: "STALE" }),
+    jsonHit: JSON.stringify({ market: safeMarket, updatedAt: safeTs, source: "market_feed", symbols, cache: "HIT" }),
+    jsonStale: JSON.stringify({ market: safeMarket, updatedAt: safeTs, source: "market_feed", symbols, cache: "STALE" }),
   };
 }
 
-/** Return the shared in-memory market scanner snapshot, if populated. */
-export function getCachedSymbolsSnapshot(): SymbolsSnapshot | null {
-  return globalSymbolsStore.__jcSymbolsSnapshot ?? null;
+function buildCombinedSnapshot(
+  market: MarketType,
+  base: SymbolsBaseCache,
+  live24h: Live24hSnapshot | null,
+  livePx: LiveTickerSnapshot | null,
+): SymbolsSnapshot {
+  const slot = getMarketSlot(market);
+
+  if (market !== "um_futures") {
+    const overlayKey = `${market}|${base.updatedAt}`;
+    if (slot.snapshot && slot.overlayKey === overlayKey) {
+      return slot.snapshot;
+    }
+    const symbols = base.rows.map((row) => row.ticker);
+    const next = buildSymbolsSnapshot(symbols, base.updatedAt, base.updatedAt, `${base.updatedAt}`, market);
+    slot.snapshot = next;
+    slot.overlayKey = overlayKey;
+    return next;
+  }
+
+  const bulkFunding = getCachedBulkFunding();
+  if (bulkFunding === null) {
+    void refreshBulkFunding().catch(() => {});
+  }
+  const fundingUpdatedAt = bulkFunding ? (getCachedBulkFundingSnapshot()?.updatedAt ?? 1) : 0;
+
+  const overlayKey = `${market}|${base.updatedAt}|${live24h?.updatedAt ?? 0}|${livePx?.updatedAt ?? 0}|${fundingUpdatedAt}`;
+  if (slot.snapshot && slot.overlayKey === overlayKey) {
+    return slot.snapshot;
+  }
+
+  const symbols = base.rows.map((row) => {
+    const patched = patchSymbolWithHybridLive(
+      row,
+      livePx?.ticks.get(row.ticker.symbol)?.price ?? null,
+      live24h?.stats.get(row.ticker.symbol) ?? null,
+    );
+    const f = bulkFunding?.get(patched.symbol) ?? null;
+    return {
+      ...patched,
+      fundingRatePct: f ? f.fundingRatePct : null,
+      dailyFundingPct: f ? f.dailyFundingPct : null,
+      nextFundingTimeMs: f ? f.nextFundingTimeMs : null,
+      basisPct: f ? f.basisPct : null,
+      isSqueeze: patched.range24hPct > 0 && patched.range24hPct <= 3.8,
+    };
+  });
+  symbols.sort((a, b) => b.quoteVolume - a.quoteVolume);
+
+  const combinedUpdatedAt = Math.max(
+    base.updatedAt,
+    live24h?.updatedAt ?? 0,
+    livePx?.updatedAt ?? 0,
+    fundingUpdatedAt,
+  );
+  const ver = `${base.updatedAt}-${live24h?.updatedAt ?? 0}-${livePx?.updatedAt ?? 0}-${fundingUpdatedAt}`;
+  const next = buildSymbolsSnapshot(symbols, combinedUpdatedAt, base.updatedAt, ver, market);
+  slot.snapshot = next;
+  slot.overlayKey = overlayKey;
+  return next;
 }
 
-/** Refresh all USDT Perpetual 24h market scan metrics with single-flight coalescing. */
-export async function refreshSymbols(): Promise<SymbolsSnapshot> {
-  if (globalSymbolsStore.__jcSymbolsInflight) {
-    return globalSymbolsStore.__jcSymbolsInflight;
+async function refreshClickHouseBase(market: MarketType): Promise<SymbolsBaseCache> {
+  const slot = getMarketSlot(market);
+  if (slot.baseInflight) {
+    return slot.baseInflight;
   }
   const job = (async () => {
     const cfg = getClickHouseConfig();
-    const rows = await queryClickHouseTsv(buildSymbols24hSql(cfg.database), {}, 15_000);
-    const symbols = parseClickHouseSymbols(rows);
-    const next = buildSymbolsSnapshot(symbols, Date.now());
-    globalSymbolsStore.__jcSymbolsSnapshot = next;
+    const rows = await queryClickHouseTsv(buildSymbols24hSql(cfg.database, market), {}, 15_000);
+    const parsed = parseClickHouseSymbolBases(rows);
+    const next: SymbolsBaseCache = { updatedAt: Date.now(), rows: parsed };
+    slot.base = next;
     return next;
   })();
 
-  globalSymbolsStore.__jcSymbolsInflight = job;
+  slot.baseInflight = job;
   try {
     return await job;
   } finally {
-    globalSymbolsStore.__jcSymbolsInflight = null;
+    slot.baseInflight = null;
+  }
+}
+
+/** Return the shared in-memory market scanner snapshot, recomposing live overlay on the fly if newer ticks exist. */
+export function getCachedSymbolsSnapshot(market: MarketType = "um_futures"): SymbolsSnapshot | null {
+  const safeMarket = normalizeMarketType(market) ?? "um_futures";
+  const slot = getMarketSlot(safeMarket);
+  const base = slot.base;
+  if (!base) {
+    return slot.snapshot ?? null;
+  }
+  if (safeMarket !== "um_futures") {
+    return buildCombinedSnapshot(safeMarket, base, null, null);
+  }
+  return buildCombinedSnapshot(safeMarket, base, getCachedLive24hSnapshot(), getCachedLiveTickerSnapshot());
+}
+
+/** Return age in ms of the underlying ClickHouse base metrics (for SWR triggering). */
+export function getSymbolsBaseAgeMs(now = Date.now(), market: MarketType = "um_futures"): number {
+  const safeMarket = normalizeMarketType(market) ?? "um_futures";
+  const base = getMarketSlot(safeMarket).base;
+  if (!base) return Number.POSITIVE_INFINITY;
+  return Math.max(0, now - base.updatedAt);
+}
+
+/** Refresh ClickHouse base metrics (when stale/forced) + live 24h & price overlays with single-flight coalescing. */
+export async function refreshSymbols(forceBase = false, market: MarketType = "um_futures"): Promise<SymbolsSnapshot> {
+  const safeMarket = normalizeMarketType(market) ?? "um_futures";
+  const slot = getMarketSlot(safeMarket);
+  if (!forceBase && slot.inflight) {
+    return slot.inflight;
+  }
+  const job = (async () => {
+    const base = slot.base;
+    const baseNeedsRefresh =
+      forceBase || !base || Date.now() - base.updatedAt >= SYMBOLS_BASE_TTL_MS;
+
+    if (safeMarket !== "um_futures") {
+      const nextBase = baseNeedsRefresh ? await refreshClickHouseBase(safeMarket) : base;
+      if (!nextBase) {
+        throw new Error("symbols_base_unavailable");
+      }
+      return buildCombinedSnapshot(safeMarket, nextBase, null, null);
+    }
+
+    const fundingPromise =
+      forceBase || getCachedBulkFunding() === null
+        ? refreshBulkFunding().catch(() => null)
+        : Promise.resolve(getCachedBulkFunding());
+
+    const [baseRes, live24hRes, livePxRes] = await Promise.allSettled([
+      baseNeedsRefresh ? refreshClickHouseBase(safeMarket) : Promise.resolve(base),
+      getLive24hSnapshot({ force: forceBase }),
+      getLiveTickerSnapshot({ force: forceBase }),
+      fundingPromise,
+    ]);
+
+    const nextBase = baseRes.status === "fulfilled" ? baseRes.value : base ?? null;
+    if (!nextBase) {
+      throw baseRes.status === "rejected" ? baseRes.reason : new Error("symbols_base_unavailable");
+    }
+
+    const live24h = live24hRes.status === "fulfilled" ? live24hRes.value : getCachedLive24hSnapshot();
+    const livePx = livePxRes.status === "fulfilled" ? livePxRes.value : getCachedLiveTickerSnapshot();
+    return buildCombinedSnapshot(safeMarket, nextBase, live24h, livePx);
+  })();
+
+  if (!forceBase) {
+    slot.inflight = job;
+  }
+  try {
+    return await job;
+  } finally {
+    if (!forceBase) {
+      slot.inflight = null;
+    }
   }
 }

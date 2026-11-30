@@ -1,5 +1,15 @@
+import { FIBO_LOOKBACK_OPTIONS, type FiboLookbackSetting } from "./fibonacci.ts";
 import { FORECAST_HORIZONS, type ForecastHorizon } from "./forecast.ts";
 import { KLINE_INTERVALS, LRC_LENGTH_OPTIONS, type KlineInterval, type LrcLengthSetting } from "./indicators.ts";
+
+export interface SavedFiboAnchor {
+  startTime: number;
+  startPrice: number;
+  endTime: number;
+  endPrice: number;
+}
+
+const MAX_MANUAL_FIBOS = 30;
 
 export const WORKSPACE_STORAGE_KEY = "jc_workspace_v1";
 export const DEFAULT_FAVORITES = [
@@ -23,6 +33,7 @@ export const MIN_FLOAT_H = 240;
 export type DockPosition = "left" | "right" | "top" | "bottom" | "float";
 export type PanelId = "forecast" | "scanner";
 export type SideGroupMode = "tabs" | "columns" | "stack";
+export type WorkspaceMarket = "um_futures" | "spot" | "alpha";
 
 export interface FloatRect {
   x: number;
@@ -43,19 +54,21 @@ export interface ChartPaneWeights {
   price: number;
   volume: number;
   rsi: number;
+  cvd: number;
 }
 
-export type ChartPaneId = "price" | "volume" | "rsi";
+export type ChartPaneId = "price" | "volume" | "rsi" | "cvd";
 
-export const DEFAULT_PANE_ORDER: readonly ChartPaneId[] = ["price", "volume", "rsi"];
+export const DEFAULT_PANE_ORDER: readonly ChartPaneId[] = ["price", "volume", "rsi", "cvd"];
 
 export const DEFAULT_PANE_WEIGHTS: ChartPaneWeights = {
   price: 0.62,
   volume: 0.16,
   rsi: 0.22,
+  cvd: 0.16,
 };
 
-export type ScannerFilter = "all" | "fav" | "recent";
+export type ScannerFilter = "all" | "fav" | "recent" | "squeeze" | "neg_funding";
 export type ScannerSortKey =
   | "coin"
   | "lastPrice"
@@ -64,6 +77,7 @@ export type ScannerSortKey =
   | "range24hPct"
   | "quoteVolume"
   | "buyRatioPct"
+  | "fundingRatePct"
   | "adviceScore";
 export type SortDir = "asc" | "desc";
 export type QuickCoinMode = "fav" | "recent" | "popular";
@@ -84,6 +98,7 @@ export interface SavedChartView {
 
 export interface WorkspaceState {
   version: 1;
+  market: WorkspaceMarket;
   symbol: string;
   interval: KlineInterval;
   horizon: ForecastHorizon;
@@ -97,6 +112,14 @@ export interface WorkspaceState {
   showEma2050: boolean;
   showRsi: boolean;
   showRsiDiv: boolean;
+  showCvd: boolean;
+  showVpvr: boolean;
+  showRiskPlan: boolean;
+  showFibo: boolean;
+  fiboLookback: FiboLookbackSetting;
+  showFiboExt: boolean;
+  showFiboBg: boolean;
+  manualFibos: Record<string, SavedFiboAnchor>;
   volumeMerged: boolean;
   rsiMerged: boolean;
   paneOrder: ChartPaneId[];
@@ -116,8 +139,10 @@ export interface WorkspaceState {
   updatedAt: number;
 }
 
+const VALID_MARKETS: readonly WorkspaceMarket[] = ["um_futures", "spot", "alpha"];
 const VALID_DOCKS: readonly DockPosition[] = ["left", "right", "top", "bottom", "float"];
 const VALID_SIDE_GROUP_MODES: readonly SideGroupMode[] = ["tabs", "columns", "stack"];
+const VALID_SCANNER_FILTERS: readonly ScannerFilter[] = ["all", "fav", "recent", "squeeze", "neg_funding"];
 const VALID_SORT_KEYS: readonly ScannerSortKey[] = [
   "coin",
   "lastPrice",
@@ -126,6 +151,7 @@ const VALID_SORT_KEYS: readonly ScannerSortKey[] = [
   "range24hPct",
   "quoteVolume",
   "buyRatioPct",
+  "fundingRatePct",
   "adviceScore",
 ];
 
@@ -153,6 +179,7 @@ export function createDefaultPanels(): Record<PanelId, DockPanelLayout> {
 export function createDefaultWorkspaceState(): WorkspaceState {
   return {
     version: 1,
+    market: "um_futures",
     symbol: "BTCUSDT",
     interval: "1h",
     horizon: 24,
@@ -166,6 +193,14 @@ export function createDefaultWorkspaceState(): WorkspaceState {
     showEma2050: false,
     showRsi: true,
     showRsiDiv: false,
+    showCvd: false,
+    showVpvr: false,
+    showRiskPlan: false,
+    showFibo: false,
+    fiboLookback: "auto",
+    showFiboExt: true,
+    showFiboBg: true,
+    manualFibos: {},
     volumeMerged: false,
     rsiMerged: false,
     paneOrder: [...DEFAULT_PANE_ORDER],
@@ -190,7 +225,7 @@ export function createDefaultWorkspaceState(): WorkspaceState {
 export function normalizeSymbol(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const s = raw.trim().toUpperCase();
-  if (!/^[A-Z0-9]{2,24}$/.test(s)) return null;
+  if (!/^[A-Z0-9_\u4e00-\u9fff]{2,24}$/.test(s)) return null;
   return s;
 }
 
@@ -208,6 +243,10 @@ function isValidHorizon(v: unknown): v is ForecastHorizon {
 
 function isValidLrcSetting(v: unknown): v is LrcLengthSetting {
   return (v === "auto" || typeof v === "number") && (LRC_LENGTH_OPTIONS as readonly (string | number)[]).includes(v);
+}
+
+function isValidFiboLookback(v: unknown): v is FiboLookbackSetting {
+  return (v === "auto" || typeof v === "number") && (FIBO_LOOKBACK_OPTIONS as readonly (string | number)[]).includes(v);
 }
 
 function isValidDock(v: unknown): v is DockPosition {
@@ -325,10 +364,42 @@ export function parseWorkspaceState(raw: string | null | undefined): WorkspaceSt
     return def;
   }
 
+  const market: WorkspaceMarket =
+    typeof obj.market === "string" && (VALID_MARKETS as readonly string[]).includes(obj.market)
+      ? (obj.market as WorkspaceMarket)
+      : def.market;
   const symbol = normalizeSymbol(obj.symbol) ?? def.symbol;
   const interval = isValidInterval(obj.interval) ? obj.interval : def.interval;
   const horizon = isValidHorizon(obj.horizon) ? obj.horizon : def.horizon;
   const lrcSetting = isValidLrcSetting(obj.lrcSetting) ? obj.lrcSetting : def.lrcSetting;
+  const fiboLookback = isValidFiboLookback(obj.fiboLookback) ? obj.fiboLookback : def.fiboLookback;
+
+  const manualFibos: Record<string, SavedFiboAnchor> = {};
+  if (obj.manualFibos && typeof obj.manualFibos === "object" && !Array.isArray(obj.manualFibos)) {
+    for (const [rawKey, rawVal] of Object.entries(obj.manualFibos as Record<string, unknown>)) {
+      if (Object.keys(manualFibos).length >= MAX_MANUAL_FIBOS) break;
+      const parts = rawKey.split("|");
+      if (parts.length !== 2) continue;
+      const kSym = normalizeSymbol(parts[0]);
+      const kTf = parts[1];
+      if (!kSym || !isValidInterval(kTf) || !rawVal || typeof rawVal !== "object" || Array.isArray(rawVal)) continue;
+      const rv = rawVal as Record<string, unknown>;
+      const startTime = Number(rv.startTime);
+      const startPrice = Number(rv.startPrice);
+      const endTime = Number(rv.endTime);
+      const endPrice = Number(rv.endPrice);
+      if (
+        !Number.isFinite(startTime) || startTime <= 0
+        || !Number.isFinite(endTime) || endTime <= 0
+        || !Number.isFinite(startPrice) || startPrice <= 0
+        || !Number.isFinite(endPrice) || endPrice <= 0
+        || Math.abs(endPrice - startPrice) <= 0
+      ) {
+        continue;
+      }
+      manualFibos[`${kSym}|${kTf}`] = { startTime, startPrice, endTime, endPrice };
+    }
+  }
 
   const rawPaneW =
     obj.paneWeights && typeof obj.paneWeights === "object" && !Array.isArray(obj.paneWeights)
@@ -340,15 +411,20 @@ export function parseWorkspaceState(raw: string | null | undefined): WorkspaceSt
     price: clampW(rawPaneW?.price, def.paneWeights.price),
     volume: clampW(rawPaneW?.volume, def.paneWeights.volume),
     rsi: clampW(rawPaneW?.rsi, def.paneWeights.rsi),
+    cvd: clampW(rawPaneW?.cvd, def.paneWeights.cvd),
   };
 
   let paneOrder: ChartPaneId[] = [...DEFAULT_PANE_ORDER];
-  if (Array.isArray(obj.paneOrder) && obj.paneOrder.length === DEFAULT_PANE_ORDER.length) {
+  if (
+    Array.isArray(obj.paneOrder)
+    && (obj.paneOrder.length === DEFAULT_PANE_ORDER.length || obj.paneOrder.length === 3)
+  ) {
     const valid = obj.paneOrder.filter(
-      (x): x is ChartPaneId => x === "price" || x === "volume" || x === "rsi",
+      (x): x is ChartPaneId => x === "price" || x === "volume" || x === "rsi" || x === "cvd",
     );
-    if (valid.length === DEFAULT_PANE_ORDER.length && new Set(valid).size === DEFAULT_PANE_ORDER.length) {
-      paneOrder = valid;
+    if (valid.length === obj.paneOrder.length && new Set(valid).size === obj.paneOrder.length) {
+      const missing = DEFAULT_PANE_ORDER.filter((p) => !valid.includes(p));
+      paneOrder = [...valid, ...missing];
     }
   }
 
@@ -374,7 +450,9 @@ export function parseWorkspaceState(raw: string | null | undefined): WorkspaceSt
       : def.sideSplitRatio;
 
   const scannerFilter: ScannerFilter =
-    obj.scannerFilter === "fav" || obj.scannerFilter === "recent" ? obj.scannerFilter : "all";
+    typeof obj.scannerFilter === "string" && (VALID_SCANNER_FILTERS as readonly string[]).includes(obj.scannerFilter)
+      ? (obj.scannerFilter as ScannerFilter)
+      : def.scannerFilter;
   const scannerQuery = typeof obj.scannerQuery === "string" ? obj.scannerQuery.slice(0, 64) : def.scannerQuery;
   const scannerSortBy: ScannerSortKey =
     typeof obj.scannerSortBy === "string" && (VALID_SORT_KEYS as readonly string[]).includes(obj.scannerSortBy)
@@ -441,6 +519,7 @@ export function parseWorkspaceState(raw: string | null | undefined): WorkspaceSt
 
   return {
     version: 1,
+    market,
     symbol,
     interval,
     horizon,
@@ -454,6 +533,14 @@ export function parseWorkspaceState(raw: string | null | undefined): WorkspaceSt
     showEma2050: asBool(obj.showEma2050, def.showEma2050),
     showRsi: asBool(obj.showRsi, def.showRsi),
     showRsiDiv: asBool(obj.showRsiDiv, def.showRsiDiv),
+    showCvd: asBool(obj.showCvd, def.showCvd),
+    showVpvr: asBool(obj.showVpvr, def.showVpvr),
+    showRiskPlan: asBool(obj.showRiskPlan, def.showRiskPlan),
+    showFibo: asBool(obj.showFibo, def.showFibo),
+    fiboLookback,
+    showFiboExt: asBool(obj.showFiboExt, def.showFiboExt),
+    showFiboBg: asBool(obj.showFiboBg, def.showFiboBg),
+    manualFibos,
     volumeMerged: asBool(obj.volumeMerged, def.volumeMerged),
     rsiMerged: asBool(obj.rsiMerged, def.rsiMerged),
     paneOrder,

@@ -27,11 +27,14 @@ export const viewport: Viewport = {
 
 const THEME_BOOT = `(function(){var d=document.documentElement,t="dark";try{var s=localStorage.getItem("jc_theme");t=s==="light"||s==="dark"?s:(window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark")}catch(e){}d.dataset.theme=t;d.style.colorScheme=t;if(t==="light"){var m=document.querySelectorAll('meta[name="theme-color"]');for(var i=0;i<m.length;i++)m[i].setAttribute("content","#0047ab")}})();`;
 
+const ASSET_RECOVERY_BOOT = `(function(){var K="jc_reload_ts";function r(){try{var n=Date.now(),p=Number(sessionStorage.getItem(K)||0);if(p&&n-p<15000)return;sessionStorage.setItem(K,String(n));location.reload()}catch(e){location.reload()}}window.addEventListener("error",function(e){var t=e&&e.target;if(t&&(t.tagName==="LINK"||t.tagName==="SCRIPT")){var u=t.href||t.src||"";if(u.indexOf("/_next/static/")!==-1)r()}else if(e&&e.message&&/ChunkLoadError|Loading chunk/i.test(e.message)){r()}},true);window.addEventListener("unhandledrejection",function(e){var m=e&&e.reason&&(e.reason.message||String(e.reason));if(m&&/ChunkLoadError|Loading chunk/i.test(m))r()})})();`;
+
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="th" data-theme="dark" className={`${mono.variable} ${display.variable} ${thai.variable}`} suppressHydrationWarning>
       <head>
         <script dangerouslySetInnerHTML={{ __html: THEME_BOOT }} />
+        <script dangerouslySetInnerHTML={{ __html: ASSET_RECOVERY_BOOT }} />
       </head>
       <body>{children}</body>
     </html>

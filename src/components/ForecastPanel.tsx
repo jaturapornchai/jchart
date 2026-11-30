@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { memo, useEffect, useMemo, useState, type CSSProperties } from "react";
 import type { ForecastResult } from "@/lib/forecast";
 import {
   bkkCrosshairTime,
@@ -8,7 +8,13 @@ import {
   formatHorizonDurationTh,
   formatVolume,
 } from "@/lib/indicators";
-import type { RecentCoinEntry, ScannerFilter, ScannerSortKey, SortDir } from "@/lib/workspaceState";
+import type {
+  RecentCoinEntry,
+  ScannerFilter,
+  ScannerSortKey,
+  SortDir,
+  WorkspaceMarket,
+} from "@/lib/workspaceState";
 import {
   AccuracyGauge,
   AnimatedPrice,
@@ -16,6 +22,7 @@ import {
   ForecastSpark,
   PriceSpectrum,
   ShimmerRows,
+  SplitFlap,
   toneFromDirection,
   WeightBar,
 } from "./MotionWidgets";
@@ -40,6 +47,11 @@ export interface SymbolTickerItem {
   adviceLabel: string;
   adviceScore: number;
   adviceReason: string;
+  fundingRatePct?: number | null;
+  dailyFundingPct?: number | null;
+  nextFundingTimeMs?: number | null;
+  basisPct?: number | null;
+  isSqueeze?: boolean;
 }
 
 interface ScannerColMeta {
@@ -52,14 +64,15 @@ interface ScannerColMeta {
 }
 
 const COLUMNS: readonly ScannerColMeta[] = [
-  { key: "coin", label: "เหรียญ", defaultWidth: 16, minPx: 74, align: "left", title: "ชื่อเหรียญ (USDT สัญญาถาวร) — กด ★ เพื่อติดดาว" },
-  { key: "lastPrice", label: "ราคา", defaultWidth: 13, minPx: 62, title: "ราคาล่าสุด" },
-  { key: "change1hPct", label: "1H%", defaultWidth: 10, minPx: 48, title: "เปลี่ยนแปลงราคา 1 ชั่วโมงล่าสุด" },
-  { key: "priceChangePercent", label: "24H%", defaultWidth: 11, minPx: 50, title: "เปลี่ยนแปลงราคา 24 ชั่วโมง" },
-  { key: "range24hPct", label: "แกว่ง%", defaultWidth: 10, minPx: 46, title: "ช่วงสูงสุด-ต่ำสุด รอบ 24 ชั่วโมง (%)" },
-  { key: "quoteVolume", label: "วอลุ่ม", defaultWidth: 12, minPx: 52, title: "มูลค่าซื้อขาย 24 ชม. (USDT)" },
-  { key: "buyRatioPct", label: "ซื้อ%", defaultWidth: 10, minPx: 44, title: "สัดส่วนแรงซื้อฝั่งรับ 24 ชม. (%)" },
-  { key: "adviceScore", label: "คำแนะนำ", defaultWidth: 18, minPx: 76, align: "center", title: "เรียงความน่าสนใจ ฝั่งซื้อ → ฝั่งขาย (เพื่อการศึกษาเท่านั้น)" },
+  { key: "coin", label: "เหรียญ", defaultWidth: 14, minPx: 68, align: "left", title: "ชื่อเหรียญ (USDT) — กด ★ เพื่อติดดาว" },
+  { key: "lastPrice", label: "ราคา", defaultWidth: 12, minPx: 58, title: "ราคาล่าสุด" },
+  { key: "change1hPct", label: "1H%", defaultWidth: 9, minPx: 44, title: "เปลี่ยนแปลงราคา 1 ชั่วโมงล่าสุด" },
+  { key: "priceChangePercent", label: "24H%", defaultWidth: 10, minPx: 46, title: "เปลี่ยนแปลงราคา 24 ชั่วโมง" },
+  { key: "range24hPct", label: "แกว่ง%", defaultWidth: 9, minPx: 42, title: "ช่วงสูงสุด-ต่ำสุด รอบ 24 ชั่วโมง (%)" },
+  { key: "quoteVolume", label: "วอลุ่ม", defaultWidth: 11, minPx: 48, title: "มูลค่าซื้อขาย 24 ชม. (USDT)" },
+  { key: "buyRatioPct", label: "ซื้อ%", defaultWidth: 9, minPx: 40, title: "สัดส่วนแรงซื้อฝั่งรับ 24 ชม. (%)" },
+  { key: "fundingRatePct", label: "Funding", defaultWidth: 11, minPx: 54, title: "อัตรา Funding สัญญาถาวร (%)" },
+  { key: "adviceScore", label: "คำแนะนำ", defaultWidth: 15, minPx: 70, align: "center", title: "เรียงความน่าสนใจ ฝั่งซื้อ → ฝั่งขาย (เพื่อการศึกษาเท่านั้น)" },
 ];
 
 const COL_DEFS: readonly ResizableColumnDef[] = COLUMNS.map((c) => ({
@@ -331,7 +344,101 @@ export const ForecastBody = memo(function ForecastBody({
   );
 });
 
+const SCANNER_ROW_HEIGHT = 25;
+const SCANNER_OVERSCAN = 10;
+
+const fmtShortPct = (v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(1)}%`;
+
+const ScannerRow = memo(function ScannerRow({
+  item,
+  isActive,
+  isFav,
+  onSelectSymbol,
+  onToggleFavorite,
+}: {
+  item: SymbolTickerItem;
+  isActive: boolean;
+  isFav: boolean;
+  onSelectSymbol: (sym: string) => void;
+  onToggleFavorite: (sym: string) => void;
+}) {
+  const buyCls = item.buyRatioPct >= 52 ? "pos" : item.buyRatioPct <= 48 ? "neg" : "dim";
+  const heat = Math.min(1, Math.max(0.08, Math.abs(item.adviceScore) / 100));
+  const hasFunding = typeof item.fundingRatePct === "number" && Number.isFinite(item.fundingRatePct);
+  const fundCls = hasFunding
+    ? item.fundingRatePct! < 0
+      ? "pos"
+      : item.fundingRatePct! >= 0.03
+        ? "neg"
+        : "dim"
+    : "dim";
+  return (
+    <tr
+      className={`sc-tr sc-tier-${item.adviceCode}${isActive ? " is-on" : ""}`}
+      style={{ "--row-heat": heat.toFixed(2) } as CSSProperties}
+      onClick={() => onSelectSymbol(item.symbol)}
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onSelectSymbol(item.symbol);
+        }
+      }}
+    >
+      <td title={`${item.symbol} — ${item.adviceReason}`}>
+        <span className="sc-coin-cell">
+          <button
+            type="button"
+            className={`sc-star-btn${isFav ? " is-fav" : ""}`}
+            aria-label={isFav ? `นำดาวออกจาก ${item.coin}` : `ติดดาว ${item.coin}`}
+            aria-pressed={isFav}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleFavorite(item.symbol);
+            }}
+            title={isFav ? "นำออกจากรายการโปรด" : "เพิ่มในรายการโปรด"}
+          >
+            {isFav ? "★" : "☆"}
+          </button>
+          <span className="sc-coin-name">{item.coin}</span>
+          {item.isSqueeze && (
+            <span className="sc-sqz-tag" title="ความผันผวนบีบตัวแคบ">
+              บีบ
+            </span>
+          )}
+        </span>
+      </td>
+      <td>
+        <SplitFlap value={formatCompactPx(item.lastPrice)} compact resetKey={item.symbol} />
+      </td>
+      <td className={item.change1hPct >= 0 ? "pos" : "neg"}>
+        <SplitFlap value={fmtShortPct(item.change1hPct)} compact resetKey={item.symbol} />
+      </td>
+      <td className={item.priceChangePercent >= 0 ? "pos" : "neg"}>
+        <SplitFlap value={fmtShortPct(item.priceChangePercent)} compact resetKey={item.symbol} />
+      </td>
+      <td className="dim">{item.range24hPct.toFixed(1)}%</td>
+      <td>{formatVolume(item.quoteVolume)}</td>
+      <td className={buyCls}>{item.buyRatioPct.toFixed(0)}%</td>
+      <td
+        className={fundCls}
+        title={
+          hasFunding && typeof item.dailyFundingPct === "number"
+            ? `Funding/วัน: ${item.dailyFundingPct >= 0 ? "+" : ""}${item.dailyFundingPct.toFixed(3)}%`
+            : undefined
+        }
+      >
+        {hasFunding ? `${item.fundingRatePct! >= 0 ? "+" : ""}${item.fundingRatePct!.toFixed(4)}%` : "-"}
+      </td>
+      <td className="ta-c" title={item.adviceReason}>
+        <span className={`sc-adv is-${item.adviceCode}`}>{item.adviceLabel}</span>
+      </td>
+    </tr>
+  );
+});
+
 export const MarketScannerBody = memo(function MarketScannerBody({
+  market,
   symbol,
   symbols,
   symbolsLoading,
@@ -348,6 +455,7 @@ export const MarketScannerBody = memo(function MarketScannerBody({
   onSelectSymbol,
   onRefreshSymbols,
 }: {
+  market: WorkspaceMarket;
   symbol: string;
   symbols: readonly SymbolTickerItem[];
   symbolsLoading: boolean;
@@ -364,43 +472,8 @@ export const MarketScannerBody = memo(function MarketScannerBody({
   onSelectSymbol: (sym: string) => void;
   onRefreshSymbols: () => void;
 }) {
-  const prevTickMapRef = useRef<Map<string, { lastPrice: number; change1hPct: number; priceChangePercent: number }>>(new Map());
-  const [tickPulse, setTickPulse] = useState<{
-    gen: number;
-    diffs: Map<string, { px?: "up" | "down"; c1h?: "up" | "down"; c24h?: "up" | "down" }>;
-  }>({ gen: 0, diffs: new Map() });
-
-  useEffect(() => {
-    if (symbols.length === 0) return;
-    const prevMap = prevTickMapRef.current;
-    const diffs = new Map<string, { px?: "up" | "down"; c1h?: "up" | "down"; c24h?: "up" | "down" }>();
-    const nextMap = new Map<string, { lastPrice: number; change1hPct: number; priceChangePercent: number }>();
-
-    for (const s of symbols) {
-      nextMap.set(s.symbol, {
-        lastPrice: s.lastPrice,
-        change1hPct: s.change1hPct,
-        priceChangePercent: s.priceChangePercent,
-      });
-      const prev = prevMap.get(s.symbol);
-      if (!prev) continue;
-      const d: { px?: "up" | "down"; c1h?: "up" | "down"; c24h?: "up" | "down" } = {};
-      if (s.lastPrice !== prev.lastPrice) d.px = s.lastPrice > prev.lastPrice ? "up" : "down";
-      if (s.change1hPct !== prev.change1hPct) d.c1h = s.change1hPct > prev.change1hPct ? "up" : "down";
-      if (s.priceChangePercent !== prev.priceChangePercent) {
-        d.c24h = s.priceChangePercent > prev.priceChangePercent ? "up" : "down";
-      }
-      if (d.px || d.c1h || d.c24h) diffs.set(s.symbol, d);
-    }
-
-    prevTickMapRef.current = nextMap;
-    if (diffs.size > 0) {
-      setTickPulse((cur) => ({ gen: cur.gen + 1, diffs }));
-    }
-  }, [symbols]);
-
   const colResize = useResizableColumns({
-    storageKey: "market_scanner_8col",
+    storageKey: "market_scanner_9col",
     columns: COL_DEFS,
     onHeaderRefresh: (colKey) => {
       const key = colKey as ScannerSortKey;
@@ -420,12 +493,22 @@ export const MarketScannerBody = memo(function MarketScannerBody({
     return map;
   }, [recent]);
 
+  const squeezeCount = useMemo(() => symbols.filter((s) => Boolean(s.isSqueeze)).length, [symbols]);
+  const negFundingCount = useMemo(
+    () => symbols.filter((s) => typeof s.fundingRatePct === "number" && Number.isFinite(s.fundingRatePct) && s.fundingRatePct < 0).length,
+    [symbols],
+  );
+
   const filteredSymbols = useMemo(() => {
     let base = [...symbols];
     if (scannerFilter === "fav") {
       base = base.filter((s) => favSet.has(s.symbol));
     } else if (scannerFilter === "recent") {
       base = base.filter((s) => recentOrder.has(s.symbol));
+    } else if (scannerFilter === "squeeze") {
+      base = base.filter((s) => Boolean(s.isSqueeze));
+    } else if (scannerFilter === "neg_funding" && market === "um_futures") {
+      base = base.filter((s) => typeof s.fundingRatePct === "number" && Number.isFinite(s.fundingRatePct) && s.fundingRatePct < 0);
     }
     const q = scannerQuery.trim().toUpperCase();
     if (q) {
@@ -434,14 +517,78 @@ export const MarketScannerBody = memo(function MarketScannerBody({
     const mult = sortDir === "asc" ? 1 : -1;
     base.sort((a, b) => {
       if (sortBy === "coin") return mult * a.coin.localeCompare(b.coin);
+      if (sortBy === "fundingRatePct") {
+        const av = typeof a.fundingRatePct === "number" && Number.isFinite(a.fundingRatePct) ? a.fundingRatePct : null;
+        const bv = typeof b.fundingRatePct === "number" && Number.isFinite(b.fundingRatePct) ? b.fundingRatePct : null;
+        if (av === null && bv === null) return (b.quoteVolume ?? 0) - (a.quoteVolume ?? 0);
+        if (av === null) return 1;
+        if (bv === null) return -1;
+        const diff = av - bv;
+        if (diff !== 0) return mult * diff;
+        return (b.quoteVolume ?? 0) - (a.quoteVolume ?? 0);
+      }
       const diff = (a[sortBy] ?? 0) - (b[sortBy] ?? 0);
       if (diff !== 0) return mult * diff;
       return (b.quoteVolume ?? 0) - (a.quoteVolume ?? 0);
     });
     return base;
-  }, [symbols, scannerFilter, favSet, recentOrder, scannerQuery, sortBy, sortDir]);
+  }, [symbols, scannerFilter, market, favSet, recentOrder, scannerQuery, sortBy, sortDir]);
 
-  const fmtShortPct = (v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(1)}%`;
+  const [scrollState, setScrollState] = useState<{ scrollTop: number; viewportHeight: number }>({
+    scrollTop: 0,
+    viewportHeight: 640,
+  });
+
+  useEffect(() => {
+    const el = colResize.containerRef.current;
+    if (!el) return;
+    let rafId = 0;
+
+    const measure = () => {
+      rafId = 0;
+      const nextTop = el.scrollTop;
+      const nextHeight = Math.max(240, el.clientHeight || 640);
+      setScrollState((cur) =>
+        Math.abs(cur.scrollTop - nextTop) < 12 && Math.abs(cur.viewportHeight - nextHeight) < 12
+          ? cur
+          : { scrollTop: nextTop, viewportHeight: nextHeight },
+      );
+    };
+
+    const onScroll = () => {
+      if (!rafId) rafId = window.requestAnimationFrame(measure);
+    };
+
+    measure();
+    el.addEventListener("scroll", onScroll, { passive: true });
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver === "function") {
+      ro = new ResizeObserver(onScroll);
+      ro.observe(el);
+    }
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      el.removeEventListener("scroll", onScroll);
+      ro?.disconnect();
+    };
+  }, [colResize.containerRef, filteredSymbols.length]);
+
+  useEffect(() => {
+    const el = colResize.containerRef.current;
+    if (el && el.scrollTop !== 0) {
+      el.scrollTop = 0;
+    }
+    setScrollState((cur) => (cur.scrollTop === 0 ? cur : { ...cur, scrollTop: 0 }));
+  }, [colResize.containerRef, scannerFilter, scannerQuery]);
+
+  const rawStart = Math.max(0, Math.floor(scrollState.scrollTop / SCANNER_ROW_HEIGHT) - SCANNER_OVERSCAN);
+  const startIdx = rawStart & ~1;
+  const visibleCount = Math.ceil(scrollState.viewportHeight / SCANNER_ROW_HEIGHT) + SCANNER_OVERSCAN * 2 + 2;
+  const endIdx = Math.min(filteredSymbols.length, startIdx + visibleCount);
+  const visibleRows = filteredSymbols.slice(startIdx, endIdx);
+  const topPad = startIdx * SCANNER_ROW_HEIGHT;
+  const bottomPad = Math.max(0, (filteredSymbols.length - endIdx) * SCANNER_ROW_HEIGHT);
+
   const isAdviceSort = sortBy === "adviceScore";
 
   return (
@@ -488,6 +635,24 @@ export const MarketScannerBody = memo(function MarketScannerBody({
         </button>
         <button
           type="button"
+          className={`sc-filter-chip${scannerFilter === "squeeze" ? " is-on" : ""}`}
+          onClick={() => onScannerFilterChange("squeeze")}
+          title="เหรียญที่ความผันผวนบีบตัวแคบ เตรียมเลือกทาง"
+        >
+          บีบตัว ({squeezeCount})
+        </button>
+        {market === "um_futures" && (
+          <button
+            type="button"
+            className={`sc-filter-chip${scannerFilter === "neg_funding" ? " is-on" : ""}`}
+            onClick={() => onScannerFilterChange("neg_funding")}
+            title="เหรียญสัญญาถาวรที่ Funding Rate ติดลบ (Short จ่าย Long)"
+          >
+            Funding ลบ ({negFundingCount})
+          </button>
+        )}
+        <button
+          type="button"
           className={`sc-filter-chip sc-ls-btn${isAdviceSort ? " is-on" : ""}`}
           onClick={() => {
             if (isAdviceSort) {
@@ -517,7 +682,11 @@ export const MarketScannerBody = memo(function MarketScannerBody({
               ? `ไม่พบเหรียญที่ตรงกับ “${scannerQuery}”`
               : scannerFilter === "fav"
                 ? "ยังไม่มีเหรียญติดดาว — กด ☆ หน้าชื่อเหรียญเพื่อเพิ่ม"
-                : "ยังไม่มีประวัติการเลือกเหรียญ"}
+                : scannerFilter === "squeeze"
+                  ? "ไม่พบเหรียญที่กำลังบีบตัวในขณะนี้"
+                  : scannerFilter === "neg_funding"
+                    ? "ไม่พบเหรียญที่ Funding ติดลบในขณะนี้"
+                    : "ยังไม่มีประวัติการเลือกเหรียญ"}
           </div>
         ) : (
           <table className="sc-table" style={colResize.tableStyle} aria-label="ตารางสแกนตลาดเหรียญ">
@@ -560,76 +729,29 @@ export const MarketScannerBody = memo(function MarketScannerBody({
               </tr>
             </thead>
             <tbody>
-              {filteredSymbols.map((item) => {
-                const buyCls = item.buyRatioPct >= 52 ? "pos" : item.buyRatioPct <= 48 ? "neg" : "dim";
-                const isFav = favSet.has(item.symbol);
-                const heat = Math.min(1, Math.max(0.08, Math.abs(item.adviceScore) / 100));
-                const td = tickPulse.diffs.get(item.symbol);
-                return (
-                  <tr
-                    key={item.symbol}
-                    className={`sc-tr sc-tier-${item.adviceCode}${item.symbol === symbol ? " is-on" : ""}`}
-                    style={{ "--row-heat": heat.toFixed(2) } as CSSProperties}
-                    onClick={() => onSelectSymbol(item.symbol)}
-                    tabIndex={0}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        onSelectSymbol(item.symbol);
-                      }
-                    }}
-                  >
-                    <td title={`${item.symbol} — ${item.adviceReason}`}>
-                      <span className="sc-coin-cell">
-                        <button
-                          type="button"
-                          className={`sc-star-btn${isFav ? " is-fav" : ""}`}
-                          aria-label={isFav ? `นำดาวออกจาก ${item.coin}` : `ติดดาว ${item.coin}`}
-                          aria-pressed={isFav}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onToggleFavorite(item.symbol);
-                          }}
-                          title={isFav ? "นำออกจากรายการโปรด" : "เพิ่มในรายการโปรด"}
-                        >
-                          {isFav ? "★" : "☆"}
-                        </button>
-                        <span className="sc-coin-name">{item.coin}</span>
-                      </span>
-                    </td>
-                    <td>
-                      <span
-                        key={td?.px ? `px-${tickPulse.gen}-${td.px}` : "px"}
-                        className={td?.px ? `sc-tick sc-tick-${td.px}` : undefined}
-                      >
-                        {formatCompactPx(item.lastPrice)}
-                      </span>
-                    </td>
-                    <td className={item.change1hPct >= 0 ? "pos" : "neg"}>
-                      <span
-                        key={td?.c1h ? `c1h-${tickPulse.gen}-${td.c1h}` : "c1h"}
-                        className={td?.c1h ? `sc-tick sc-tick-${td.c1h}` : undefined}
-                      >
-                        {fmtShortPct(item.change1hPct)}
-                      </span>
-                    </td>
-                    <td className={item.priceChangePercent >= 0 ? "pos" : "neg"}>
-                      <span
-                        key={td?.c24h ? `c24h-${tickPulse.gen}-${td.c24h}` : "c24h"}
-                        className={td?.c24h ? `sc-tick sc-tick-${td.c24h}` : undefined}
-                      >
-                        {fmtShortPct(item.priceChangePercent)}
-                      </span>
-                    </td>
-                    <td className="dim">{item.range24hPct.toFixed(1)}%</td>
-                    <td>{formatVolume(item.quoteVolume)}</td>
-                    <td className={buyCls}>{item.buyRatioPct.toFixed(0)}%</td>
-                    <td className="ta-c" title={item.adviceReason}>
-                      <span className={`sc-adv is-${item.adviceCode}`}>{item.adviceLabel}</span>
-                    </td>
+              {topPad > 0 && (
+                <>
+                  <tr aria-hidden="true" style={{ height: topPad }}>
+                    <td colSpan={COLUMNS.length} style={{ padding: 0, border: 0, height: topPad }} />
                   </tr>
-                );
-              })}
+                  <tr aria-hidden="true" style={{ display: "none" }} />
+                </>
+              )}
+              {visibleRows.map((item) => (
+                <ScannerRow
+                  key={item.symbol}
+                  item={item}
+                  isActive={item.symbol === symbol}
+                  isFav={favSet.has(item.symbol)}
+                  onSelectSymbol={onSelectSymbol}
+                  onToggleFavorite={onToggleFavorite}
+                />
+              ))}
+              {bottomPad > 0 && (
+                <tr aria-hidden="true" style={{ height: bottomPad }}>
+                  <td colSpan={COLUMNS.length} style={{ padding: 0, border: 0, height: bottomPad }} />
+                </tr>
+              )}
             </tbody>
           </table>
         )}

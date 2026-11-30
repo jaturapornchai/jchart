@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Candle } from "../src/lib/indicators.ts";
-import { getKlineCacheTtl, KlineLruCache } from "../src/lib/klineCache.ts";
+import { buildKlineCacheKey, getKlineCacheTtl, KlineLruCache } from "../src/lib/klineCache.ts";
 
 function makeCandles(count: number, startSec = 1_700_000_000, stepSec = 3600): Candle[] {
   const out: Candle[] = [];
@@ -62,4 +62,28 @@ test("klineCache: serves sub-slice from larger fresh latest entry and evicts LRU
   assert.equal(stats.sliceHits, 1);
   // Oldest un-touched ETHUSDT or SYM0USDT evicted cleanly
   assert.equal(cache.get("SYM0USDT", "15m", 300, null, t0 + 20).status, "MISS");
+});
+
+test("klineCache: isolates keys and sub-slices per market", () => {
+  assert.equal(buildKlineCacheKey("BTCUSDT", "1h", 300, null), "um_futures|BTCUSDT|1h|300|latest");
+  assert.equal(buildKlineCacheKey("BTCUSDT", "1h", 300, null, "spot"), "spot|BTCUSDT|1h|300|latest");
+  assert.equal(buildKlineCacheKey("ALPHA_162USDT", "15m", 120, 1700000000, "alpha"), "alpha|ALPHA_162USDT|15m|120|1700000000");
+
+  const cache = new KlineLruCache(16);
+  const t0 = 30_000_000;
+  const futCandles = makeCandles(200);
+  const spotCandles = makeCandles(120, 1_700_000_000, 3600).map((c) => ({ ...c, close: c.close + 50 }));
+
+  cache.set("BTCUSDT", "1h", 200, null, futCandles, true, t0, "um_futures");
+  cache.set("BTCUSDT", "1h", 120, null, spotCandles, false, t0, "spot");
+
+  // Spot must NOT receive futures sub-slice or exact hit
+  assert.equal(cache.get("BTCUSDT", "1h", 60, null, t0 + 1_000, "alpha").status, "MISS");
+  const spotExact = cache.get("BTCUSDT", "1h", 120, null, t0 + 1_000, "spot");
+  assert.equal(spotExact.status, "HIT");
+  assert.equal(spotExact.candles[0].close, spotCandles[0].close);
+
+  const futSlice = cache.get("BTCUSDT", "1h", 60, null, t0 + 1_000, "um_futures");
+  assert.equal(futSlice.status, "SLICE");
+  assert.equal(futSlice.candles[0].close, futCandles[140].close);
 });

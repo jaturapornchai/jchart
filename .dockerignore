@@ -1,0 +1,10 @@
+.git
+.next
+node_modules
+.env*
+assets
+tests
+docs
+README.md
+*.log
+.DS_Store

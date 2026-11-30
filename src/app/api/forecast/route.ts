@@ -2,6 +2,7 @@ import { getSharedForecastCache, parseForecastHorizon, parseLrcLengthParam } fro
 import { normalizeSymbol, parseInterval, type Candle } from "@/lib/indicators";
 import { getSharedKlineCache } from "@/lib/klineCache";
 import { queryAndCacheKlines } from "@/lib/klineFeed";
+import { applyLivePriceToCandles, getLivePriceForSymbol } from "@/lib/liveTickerOverlay";
 
 export const dynamic = "force-dynamic";
 const NO_STORE = { "Cache-Control": "no-store" };
@@ -40,10 +41,12 @@ export async function GET(req: Request) {
       return Response.json({ error: "no_data" }, { status: 404, headers: NO_STORE });
     }
 
+    const overlaidCandles = applyLivePriceToCandles(candles, interval, getLivePriceForSymbol(symbol));
+
     const { forecast, cache } = getSharedForecastCache().getOrCompute(
       symbol,
       interval,
-      candles,
+      overlaidCandles,
       horizon,
       lrcLength,
     );
@@ -51,7 +54,7 @@ export async function GET(req: Request) {
       { symbol, interval, horizon, lrcLength, forecast, cache },
       {
         headers: {
-          "Cache-Control": "public, max-age=5, s-maxage=10, stale-while-revalidate=60",
+          "Cache-Control": "public, max-age=2, s-maxage=3, stale-while-revalidate=30",
           "X-JChart-Forecast-Cache": cache,
         },
       },

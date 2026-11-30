@@ -5,7 +5,7 @@ import {
   parseClickHouseCandles,
   queryClickHouseTsv,
 } from "./clickhouse.ts";
-import { type Candle, type KlineInterval } from "./indicators.ts";
+import { normalizeMarketType, type Candle, type KlineInterval, type MarketType } from "./indicators.ts";
 import { buildKlineCacheKey, getSharedKlineCache } from "./klineCache.ts";
 
 export interface QueryPayload {
@@ -32,9 +32,11 @@ export async function queryAndCacheKlines(
   interval: KlineInterval,
   limit: number,
   before: number | null,
+  market: MarketType = "um_futures",
 ): Promise<QueryPayload> {
+  const safeMarket = normalizeMarketType(market) ?? "um_futures";
   const inflight = getInflightMap();
-  const key = buildKlineCacheKey(symbol, interval, limit, before);
+  const key = buildKlineCacheKey(symbol, interval, limit, before, safeMarket);
   const pending = inflight.get(key);
   if (pending) return pending;
 
@@ -48,7 +50,7 @@ export async function queryAndCacheKlines(
       : { sym: symbol, lim: queryLimit, days };
 
     let rows = await queryClickHouseTsv(
-      buildOhlcvSql(cfg.database, interval, { hasBefore, bounded: true }),
+      buildOhlcvSql(cfg.database, interval, { hasBefore, bounded: true, market: safeMarket }),
       baseParams,
     );
     let parsed = parseClickHouseCandles(rows);
@@ -58,7 +60,7 @@ export async function queryAndCacheKlines(
         ? { sym: symbol, lim: queryLimit, before }
         : { sym: symbol, lim: queryLimit };
       rows = await queryClickHouseTsv(
-        buildOhlcvSql(cfg.database, interval, { hasBefore, bounded: false }),
+        buildOhlcvSql(cfg.database, interval, { hasBefore, bounded: false, market: safeMarket }),
         unboundedParams,
         25_000,
       );
@@ -72,7 +74,7 @@ export async function queryAndCacheKlines(
     const hasMore = parsed.length > limit;
     const candles = hasMore ? parsed.slice(-limit) : parsed;
     if (candles.length > 0) {
-      getSharedKlineCache().set(symbol, interval, limit, before, candles, hasMore);
+      getSharedKlineCache().set(symbol, interval, limit, before, candles, hasMore, Date.now(), safeMarket);
     }
     return { candles, hasMore };
   })();

@@ -23,9 +23,12 @@ import {
   toggleFavoriteSymbol,
 } from "../src/lib/workspaceState.ts";
 
-test("workspaceState: normalizeSymbol cleans case and rejects malformed input", () => {
+test("workspaceState: normalizeSymbol cleans case, supports CJK and Alpha underscore pairs, and rejects malformed input", () => {
   assert.equal(normalizeSymbol(" btcusdt "), "BTCUSDT");
   assert.equal(normalizeSymbol("1000pepeusdt"), "1000PEPEUSDT");
+  assert.equal(normalizeSymbol(" alpha_162usdt "), "ALPHA_162USDT");
+  assert.equal(normalizeSymbol("牛来usdt"), "牛来USDT");
+  assert.equal(normalizeSymbol("币安人生USDT"), "币安人生USDT");
   assert.equal(normalizeSymbol(""), null);
   assert.equal(normalizeSymbol("a"), null);
   assert.equal(normalizeSymbol("BTC/USDT"), null);
@@ -37,12 +40,19 @@ test("workspaceState: parseWorkspaceState restores full valid payload including 
   assert.deepEqual(parseWorkspaceState(null), def);
   assert.deepEqual(parseWorkspaceState("{bad-json"), def);
   assert.deepEqual(parseWorkspaceState("[]"), def);
+  assert.equal(def.market, "um_futures");
   assert.equal(def.showVolume, true);
+  assert.equal(def.showCvd, false);
+  assert.equal(def.showVpvr, false);
+  assert.equal(def.showRiskPlan, false);
+  assert.deepEqual(def.paneOrder, ["price", "volume", "rsi", "cvd"]);
+  assert.equal(def.paneWeights.cvd, 0.16);
   assert.equal(def.panels.forecast.dock, "right");
   assert.equal(def.panels.scanner.dock, "right");
   assert.equal(def.sideGroupMode, "tabs");
   assert.equal(def.activeSideTab, "scanner");
   assert.equal(def.sideSplitRatio, 0.48);
+  assert.equal(def.showFiboBg, true);
 
   const validJson = JSON.stringify({
     version: 1,
@@ -59,6 +69,14 @@ test("workspaceState: parseWorkspaceState restores full valid payload including 
     showEma2050: true,
     showRsi: false,
     showRsiDiv: true,
+    showFibo: true,
+    fiboLookback: 100,
+    showFiboExt: false,
+    showFiboBg: false,
+    manualFibos: {
+      "solusdt|4h": { startTime: 1700000000, startPrice: 95.5, endTime: 1700086400, endPrice: 145.5 },
+      "bad|3m": { startTime: 1, startPrice: 10, endTime: 2, endPrice: 20 },
+    },
     volumeMerged: true,
     rsiMerged: true,
     paneOrder: ["rsi", "price", "volume"],
@@ -90,10 +108,17 @@ test("workspaceState: parseWorkspaceState restores full valid payload including 
   assert.equal(parsed.showForecast, false);
   assert.equal(parsed.showModels, true);
   assert.equal(parsed.showEma2050, true);
+  assert.equal(parsed.showFibo, true);
+  assert.equal(parsed.fiboLookback, 100);
+  assert.equal(parsed.showFiboExt, false);
+  assert.equal(parsed.showFiboBg, false);
+  assert.deepEqual(parsed.manualFibos, {
+    "SOLUSDT|4h": { startTime: 1700000000, startPrice: 95.5, endTime: 1700086400, endPrice: 145.5 },
+  });
   assert.equal(parsed.volumeMerged, true);
   assert.equal(parsed.rsiMerged, true);
-  assert.deepEqual(parsed.paneOrder, ["rsi", "price", "volume"]);
-  assert.deepEqual(parsed.paneWeights, { price: 0.55, volume: 0.25, rsi: 0.2 });
+  assert.deepEqual(parsed.paneOrder, ["rsi", "price", "volume", "cvd"]);
+  assert.deepEqual(parsed.paneWeights, { price: 0.55, volume: 0.25, rsi: 0.2, cvd: 0.16 });
   assert.equal(parsed.panels.forecast.dock, "left");
   assert.equal(parsed.panels.forecast.size, 420);
   assert.equal(parsed.panels.scanner.open, false);
@@ -110,6 +135,9 @@ test("workspaceState: parseWorkspaceState restores full valid payload including 
   assert.deepEqual(parsed.favorites, ["SOLUSDT", "BTCUSDT"]);
   assert.deepEqual(parsed.recent, [{ symbol: "ETHUSDT", interval: "1d", visitedAt: 1700000000000, count: 3 }]);
   assert.deepEqual(parsed.chartView, { symbol: "SOLUSDT", interval: "4h", from: 1700000000, to: 1700086400 });
+
+  const cjkState = parseWorkspaceState(JSON.stringify({ symbol: "牛来usdt", interval: "1h" }));
+  assert.equal(cjkState.symbol, "牛来USDT");
 
   const invalidEnums = parseWorkspaceState(
     JSON.stringify({
@@ -193,12 +221,65 @@ test("workspaceState: clampDockSize, clampFloatRect, and detectDockZone", () => 
 });
 
 test("workspaceState: movePaneInOrder swaps with adjacent visible pane", () => {
-  assert.deepEqual(movePaneInOrder(DEFAULT_PANE_ORDER, ["price", "volume", "rsi"], "rsi", "up"), ["price", "rsi", "volume"]);
-  assert.deepEqual(movePaneInOrder(DEFAULT_PANE_ORDER, ["price", "volume", "rsi"], "price", "down"), ["volume", "price", "rsi"]);
+  assert.deepEqual(movePaneInOrder(DEFAULT_PANE_ORDER, ["price", "volume", "rsi"], "rsi", "up"), ["price", "rsi", "volume", "cvd"]);
+  assert.deepEqual(movePaneInOrder(DEFAULT_PANE_ORDER, ["price", "volume", "rsi"], "price", "down"), ["volume", "price", "rsi", "cvd"]);
   // When middle pane ("volume") is hidden, moving "rsi" up swaps directly with "price"
-  assert.deepEqual(movePaneInOrder(DEFAULT_PANE_ORDER, ["price", "rsi"], "rsi", "up"), ["rsi", "volume", "price"]);
+  assert.deepEqual(movePaneInOrder(DEFAULT_PANE_ORDER, ["price", "rsi"], "rsi", "up"), ["rsi", "volume", "price", "cvd"]);
   // Moving beyond boundary returns unchanged
-  assert.deepEqual(movePaneInOrder(DEFAULT_PANE_ORDER, ["price", "rsi"], "price", "up"), ["price", "volume", "rsi"]);
+  assert.deepEqual(movePaneInOrder(DEFAULT_PANE_ORDER, ["price", "rsi"], "price", "up"), ["price", "volume", "rsi", "cvd"]);
+  // Moving 4th pane ("cvd") up swaps with "rsi"
+  assert.deepEqual(movePaneInOrder(DEFAULT_PANE_ORDER, ["price", "volume", "rsi", "cvd"], "cvd", "up"), ["price", "volume", "cvd", "rsi"]);
+});
+
+test("workspaceState: market, CVD/VPVR/RiskPlan flags, 3->4 pane upgrade, and new scanner filters/sort", () => {
+  const spotState = parseWorkspaceState(
+    JSON.stringify({
+      market: "spot",
+      showCvd: true,
+      showVpvr: true,
+      showRiskPlan: true,
+      scannerFilter: "squeeze",
+      scannerSortBy: "fundingRatePct",
+      paneOrder: ["volume", "price", "rsi"],
+      paneWeights: { price: 0.5, volume: 0.15, rsi: 0.19, cvd: 0.22 },
+    }),
+  );
+  assert.equal(spotState.market, "spot");
+  assert.equal(spotState.showCvd, true);
+  assert.equal(spotState.showVpvr, true);
+  assert.equal(spotState.showRiskPlan, true);
+  assert.equal(spotState.scannerFilter, "squeeze");
+  assert.equal(spotState.scannerSortBy, "fundingRatePct");
+  assert.deepEqual(spotState.paneOrder, ["volume", "price", "rsi", "cvd"]);
+  assert.equal(spotState.paneWeights.cvd, 0.22);
+
+  const alphaNegFund = parseWorkspaceState(
+    JSON.stringify({
+      market: "alpha",
+      scannerFilter: "neg_funding",
+      paneOrder: ["cvd", "price", "rsi", "volume"],
+    }),
+  );
+  assert.equal(alphaNegFund.market, "alpha");
+  assert.equal(alphaNegFund.scannerFilter, "neg_funding");
+  assert.deepEqual(alphaNegFund.paneOrder, ["cvd", "price", "rsi", "volume"]);
+
+  const invalidNewFields = parseWorkspaceState(
+    JSON.stringify({
+      market: "futures_invalid",
+      showCvd: "true",
+      showVpvr: 1,
+      showRiskPlan: null,
+      scannerFilter: "unknown_filter",
+      paneOrder: ["price", "unknown", "rsi"],
+    }),
+  );
+  assert.equal(invalidNewFields.market, "um_futures");
+  assert.equal(invalidNewFields.showCvd, false);
+  assert.equal(invalidNewFields.showVpvr, false);
+  assert.equal(invalidNewFields.showRiskPlan, false);
+  assert.equal(invalidNewFields.scannerFilter, "all");
+  assert.deepEqual(invalidNewFields.paneOrder, ["price", "volume", "rsi", "cvd"]);
 });
 
 test("workspaceState: formatRelativeTimeTh formats Thai intervals", () => {

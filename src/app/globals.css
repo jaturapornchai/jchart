@@ -17,6 +17,7 @@
   --scroll: #263857;
   --specular: rgba(255, 255, 255, .07);
   --glass: rgba(10, 19, 36, .74);
+  --flap-tile: #050c18; --flap-seam: rgba(0, 0, 0, .86); --flap-new: #f7c631;
   --shadow: inset 0 1px 0 var(--specular), 0 10px 28px -18px rgba(0, 0, 0, .95);
   --shadow-lift: inset 0 1px 0 var(--specular), 0 18px 44px -20px rgba(0, 0, 0, .95);
   --pop-shadow: 0 24px 56px -16px rgba(0, 0, 0, .8), inset 0 1px 0 var(--specular);
@@ -39,6 +40,7 @@
   --scroll: #aabfdb;
   --specular: rgba(255, 255, 255, .9);
   --glass: rgba(255, 255, 255, .82);
+  --flap-tile: #ffffff; --flap-seam: rgba(10, 33, 74, .34); --flap-new: #0047ab;
   --shadow: 0 1px 1px rgba(6, 24, 58, .06), 0 10px 24px -18px rgba(6, 24, 58, .34);
   --shadow-lift: 0 1px 2px rgba(6, 24, 58, .08), 0 20px 40px -22px rgba(6, 24, 58, .38);
   --pop-shadow: 0 26px 52px -18px rgba(6, 24, 58, .38), 0 2px 6px rgba(6, 24, 58, .1);
@@ -129,6 +131,33 @@ button, input { font: inherit; color: inherit; }
 [data-theme="light"] .tt-sun { opacity: 1; transform: none; }
 [data-theme="light"] .tt-dark { display: none; }
 [data-theme="light"] .tt-light { display: inline; }
+
+/* source-code link — rides the banner rail next to the theme switch, same .btn control height */
+.jc-github-link {
+  gap: 6px;
+  padding: 0 10px;
+  font-size: 11.5px;
+  text-decoration: none;
+  color: var(--banner-text);
+  border-color: rgba(255, 255, 255, .24);
+  background: linear-gradient(180deg, rgba(255, 255, 255, .17), rgba(255, 255, 255, .08));
+}
+.jc-github-link:hover {
+  color: var(--gold-hi);
+  border-color: var(--gold-line);
+  background: rgba(255, 255, 255, .24);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-lift), 0 0 14px -8px var(--gold);
+}
+.jc-github-link:active { transform: translateY(1px) scale(.985); }
+/* Royal Sapphire banner: --gold-hi is navy there, so the halo stays porcelain-white */
+[data-theme="light"] .jc-github-link:hover {
+  color: var(--banner-title);
+  border-color: var(--banner-title);
+  box-shadow: var(--shadow-lift), 0 0 14px -8px rgba(255, 255, 255, .8);
+}
+.jc-gh-ico { flex: none; opacity: .88; transition: transform .22s var(--spring), opacity .18s; }
+.jc-github-link:hover .jc-gh-ico { opacity: 1; transform: scale(1.08); }
 
 /* radar beacon + spinners */
 .beacon { position: relative; display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; background: currentColor; box-shadow: 0 0 7px currentColor; }
@@ -296,6 +325,28 @@ button, input { font: inherit; color: inherit; }
   white-space: nowrap;
 }
 [data-theme="light"] .jc-live-tag { background: rgba(255, 255, 255, .16); border-color: rgba(255, 255, 255, .45); color: #d6ffe9; }
+
+/* Daily unique visitor pill — same Baseline-First geometry as .jc-live-tag, Champagne Gold tint. */
+.jc-visitor-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: var(--ctl);
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(247, 198, 49, .12);
+  border: 1px solid rgba(247, 198, 49, .38);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .1);
+  color: var(--gold-hi);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+/* Light theme: the pill sits on the deep Royal Sapphire topbar banner, so keep it porcelain-white. */
+[data-theme="light"] .jc-visitor-tag { background: rgba(255, 255, 255, .16); border-color: rgba(255, 255, 255, .45); color: #ffffff; }
+.jc-visitor-tag b { font-weight: 700; color: inherit; }
+.jc-vis-ico { width: 12px; height: 12px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; }
 
 .jc-ctrl-grp { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 7px; }
 .jc-seg-box {
@@ -689,6 +740,9 @@ button, input { font: inherit; color: inherit; }
 .sw-div { background: linear-gradient(135deg, #26d687 50%, #f2556b 50%); }
 .sw-vol { background: linear-gradient(180deg, #3ddc8c 50%, #ff6b7a 50%); }
 .sw-bo { background: linear-gradient(135deg, #10b981 50%, #ef4444 50%); }
+/* Fibonacci: Champagne Gold → Sapphire → Teal ribbon (Royal Sapphire ramp in Porcelain light) */
+.sw-fibo { background: linear-gradient(135deg, #0047ab 0%, #0284c7 55%, #0d9488 100%); }
+[data-theme="dark"] .sw-fibo { background: linear-gradient(135deg, #f7c631 0%, #38bdf8 55%, #2dd4bf 100%); }
 .jc-lrc-seg {
   display: inline-flex;
   align-items: center;
@@ -718,6 +772,37 @@ button, input { font: inherit; color: inherit; }
 .jc-lrc-btn:hover { color: var(--text); background: var(--btn); }
 .jc-lrc-btn:active { transform: scale(.92); }
 .jc-lrc-btn.is-on { background: var(--banner-a); color: var(--banner-title); font-weight: 700; }
+
+/* ---------- Fibonacci controls (shares .jc-lrc-seg baseline geometry) ---------- */
+.jc-fibo-seg {
+  /* hairline specular rim tinted with the Fibo accent so the segment reads as one instrument cluster */
+  border-color: color-mix(in srgb, var(--gold) 34%, var(--line-strong));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gold) 10%, transparent);
+}
+.jc-fibo-seg .jc-lrc-lbl { color: var(--gold-hi); letter-spacing: .02em; }
+.jc-lrc-btn.is-reset {
+  color: var(--gold-hi);
+  background: color-mix(in srgb, var(--gold) 13%, transparent);
+  font-family: var(--font);
+  font-weight: 700;
+}
+.jc-lrc-btn.is-reset:hover {
+  color: var(--gold-hi);
+  background: color-mix(in srgb, var(--gold) 24%, transparent);
+}
+/* Interactive draw trigger — dormant it is a quiet pill, armed it is lit Champagne Gold / Royal Sapphire */
+.jc-fibo-draw-btn { font-variant-numeric: tabular-nums; }
+.jc-fibo-draw-ico { font-size: 10.5px; line-height: 1; flex: none; }
+.jc-fibo-draw-btn.is-draw {
+  border-color: var(--gold);
+  color: var(--banner-title);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--gold) 26%, var(--banner-a)), var(--banner-a));
+  box-shadow:
+    inset 0 1px 0 var(--specular),
+    0 0 0 1px color-mix(in srgb, var(--gold) 40%, transparent),
+    0 0 18px -6px var(--gold);
+}
+.jc-fibo-draw-btn.is-draw:hover:not(:disabled) { color: var(--banner-title); }
 .jc-hint { font-size: 11px; opacity: .86; white-space: nowrap; }
 
 /* ---------- Dockable & Floatable Workspace Layout ---------- */
@@ -758,6 +843,67 @@ button, input { font: inherit; color: inherit; }
 }
 /* the pane owns pan + pinch gestures; the browser must not steal them for scroll/zoom */
 .jc-stage canvas { touch-action: none; }
+/* Interactive Fibonacci drawing mode: the whole stage becomes a precision targeting surface */
+.jc-stage.is-drawing,
+.jc-stage.is-drawing canvas { cursor: crosshair !important; }
+
+/* Floating guide banner — bottom-centred so it never collides with .chart-hud (top-left) or .pane-ctrl (top-right) */
+.fibo-draw-banner {
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  max-width: calc(100% - 24px);
+  min-height: var(--ctl);
+  padding: 5px 7px 5px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--gold-line);
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(10px) saturate(1.3);
+  backdrop-filter: blur(10px) saturate(1.3);
+  box-shadow:
+    inset 0 1px 0 var(--specular),
+    0 0 0 1px color-mix(in srgb, var(--gold) 14%, transparent),
+    var(--pop-shadow);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  animation: fiboBannerIn .26s var(--spring) both;
+}
+.fibo-draw-banner > span:not(.fibo-draw-dot) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fibo-draw-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--gold);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--gold) 24%, transparent);
+  animation: fiboDotPulse 1.5s var(--ease) infinite;
+}
+.btn-xs {
+  min-height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+}
+@keyframes fiboBannerIn {
+  from { opacity: 0; transform: translate(-50%, 10px) scale(.96); }
+  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
+@keyframes fiboDotPulse {
+  0%, 100% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--gold) 24%, transparent); opacity: 1; }
+  50% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--gold) 0%, transparent); opacity: .62; }
+}
 
 .dock-slot { display: flex; flex: none; min-width: 0; min-height: 0; overflow: hidden; }
 .dock-slot.is-top, .dock-slot.is-bottom { flex-direction: column; width: 100%; }
@@ -1261,6 +1407,20 @@ button, input { font: inherit; color: inherit; }
 .hud-bo { display: inline-flex; align-items: center; padding: 0 5px; border-radius: 4px; font-weight: 700; font-size: 10.5px; }
 .hud-bo.is-bo { color: var(--green); background: var(--green-bg); border: 1px solid var(--green-line); }
 .hud-bo.is-bd { color: var(--red); background: var(--red-bg); border: 1px solid var(--red-line); }
+/* Fibonacci zone badge — same 10.5px pill metrics as .hud-bo, gold-tinted (sapphire-tinted in light) */
+.hud-fibo {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 5px;
+  border-radius: 4px;
+  color: var(--gold-hi);
+  background: color-mix(in srgb, var(--gold) 14%, transparent);
+  border: 1px solid var(--gold-line);
+  font-weight: 700;
+  font-size: 10.5px;
+}
+.hud-fibo b { color: var(--gold-hi); font-weight: 800; }
 
 .chart-overlay {
   position: absolute;
@@ -1923,6 +2083,674 @@ button, input { font: inherit; color: inherit; }
   opacity: calc(1 - var(--i, 0) * .055);
 }
 
+/* ============================================================
+   Topbar instrument chips — market segment, candle-close ring,
+   funding settlement, market regime.
+   The topbar banner is a deep gradient in BOTH themes (Deep Navy in dark,
+   Royal Sapphire in light), so every chip here is built from translucent
+   white glass + a hairline specular rim instead of the surface tokens:
+   one treatment reads crisp on both. Baseline-First: all of them lock to
+   var(--ctl) so the whole top row shares one baseline.
+   ============================================================ */
+.jc-topbar .jc-market-seg { flex: none; }
+.jc-topbar .jc-market-seg .jc-seg-label { letter-spacing: .02em; }
+
+/* shared geometry + glass for the three telemetry chips riding the banner */
+.jc-topbar .jc-cd-chip,
+.jc-topbar .jc-fund-chip,
+.jc-topbar .jc-regime-chip {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  min-height: var(--ctl);
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, .24);
+  background: linear-gradient(180deg, rgba(255, 255, 255, .15), rgba(255, 255, 255, .06));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .14);
+  color: var(--banner-text);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: default;
+  font-variant-numeric: tabular-nums;
+  transition: border-color .18s var(--ease), background-color .18s var(--ease), box-shadow .22s var(--ease);
+}
+.jc-topbar .jc-cd-chip:hover,
+.jc-topbar .jc-fund-chip:hover,
+.jc-topbar .jc-regime-chip:hover {
+  border-color: rgba(255, 255, 255, .42);
+  background: linear-gradient(180deg, rgba(255, 255, 255, .22), rgba(255, 255, 255, .1));
+}
+
+/* ---- Candle close countdown: 16px SVG ring + mm:ss ---- */
+.jc-cd-ring { display: block; flex: none; width: 16px; height: 16px; }
+.jc-cd-ring svg { display: block; width: 16px; height: 16px; transform: rotate(-90deg); }
+.jc-cd-track { fill: none; stroke: rgba(255, 255, 255, .22); stroke-width: 2; }
+.jc-cd-arc {
+  fill: none;
+  stroke: var(--banner-title);
+  stroke-width: 2;
+  stroke-linecap: round;
+  filter: drop-shadow(0 0 2px color-mix(in srgb, var(--banner-title) 60%, transparent));
+  /* one smooth second-to-second sweep instead of a stepped jump */
+  transition: stroke-dashoffset .94s linear, stroke .25s var(--ease);
+}
+/* the wrap-around frame (full ring again) must snap, never animate backwards */
+.jc-cd-ring.is-reset .jc-cd-arc { transition: none; }
+.jc-cd-ring.is-soon .jc-cd-arc { stroke: var(--red-solid); filter: drop-shadow(0 0 3px var(--red-solid)); }
+.jc-cd-label { color: var(--banner-sub); font-weight: 600; }
+.jc-cd-time { font-family: var(--mono); font-weight: 700; letter-spacing: -.01em; color: var(--banner-text); }
+.jc-topbar .jc-cd-chip.is-soon {
+  border-color: rgba(255, 140, 150, .6);
+  background: linear-gradient(180deg, rgba(255, 107, 122, .26), rgba(255, 107, 122, .12));
+  animation: cdSoonPulse 1s var(--ease) infinite;
+}
+.jc-topbar .jc-cd-chip.is-soon .jc-cd-label,
+.jc-topbar .jc-cd-chip.is-soon .jc-cd-time { color: #ffd9de; }
+
+/* ---- Perpetual funding rate + settlement countdown ---- */
+.jc-fund-lbl { color: var(--banner-sub); font-weight: 600; }
+.jc-fund-rate { font-family: var(--mono); font-weight: 700; color: var(--banner-text); }
+.jc-fund-sep { color: rgba(255, 255, 255, .34); font-weight: 400; }
+.jc-fund-cd { font-family: var(--mono); font-weight: 600; color: var(--banner-sub); letter-spacing: -.01em; }
+/* negative funding = shorts pay longs: luminous emerald rim */
+.jc-topbar .jc-fund-chip.is-neg-fund {
+  border-color: rgba(110, 231, 183, .52);
+  background: linear-gradient(180deg, rgba(61, 220, 140, .24), rgba(61, 220, 140, .1));
+}
+.jc-topbar .jc-fund-chip.is-neg-fund .jc-fund-rate { color: #9df5c7; }
+/* crowded longs: crimson warning rim */
+.jc-topbar .jc-fund-chip.is-hot-fund {
+  border-color: rgba(253, 164, 175, .58);
+  background: linear-gradient(180deg, rgba(255, 107, 122, .24), rgba(255, 107, 122, .1));
+}
+.jc-topbar .jc-fund-chip.is-hot-fund .jc-fund-rate { color: #ffc4cb; }
+
+/* ---- Market regime (BTC structure + breadth) ---- */
+.jc-regime-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--banner-sub);
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, .08);
+}
+.jc-regime-label { font-weight: 700; color: var(--banner-text); }
+.jc-regime-sep { color: rgba(255, 255, 255, .34); font-weight: 400; }
+.jc-regime-breadth { font-family: var(--mono); font-size: 10.5px; color: var(--banner-sub); }
+.jc-topbar .jc-regime-chip.is-bull_strong {
+  border-color: rgba(110, 231, 183, .6);
+  background: linear-gradient(180deg, rgba(61, 220, 140, .3), rgba(61, 220, 140, .12));
+}
+.jc-topbar .jc-regime-chip.is-bull_strong .jc-regime-dot {
+  background: #6ee7b7;
+  box-shadow: 0 0 0 3px rgba(110, 231, 183, .22), 0 0 10px rgba(110, 231, 183, .85);
+  animation: regimeDotPulse 2.4s var(--ease) infinite;
+}
+.jc-topbar .jc-regime-chip.is-bull { border-color: rgba(110, 231, 183, .42); background: linear-gradient(180deg, rgba(61, 220, 140, .18), rgba(61, 220, 140, .07)); }
+.jc-topbar .jc-regime-chip.is-bull .jc-regime-dot { background: #6ee7b7; box-shadow: 0 0 0 3px rgba(110, 231, 183, .18); }
+.jc-topbar .jc-regime-chip.is-caution { border-color: rgba(255, 226, 138, .5); background: linear-gradient(180deg, rgba(247, 198, 49, .22), rgba(247, 198, 49, .08)); }
+.jc-topbar .jc-regime-chip.is-caution .jc-regime-dot { background: #ffe28a; box-shadow: 0 0 0 3px rgba(255, 226, 138, .2); }
+.jc-topbar .jc-regime-chip.is-bear {
+  border-color: rgba(253, 164, 175, .58);
+  background: linear-gradient(180deg, rgba(255, 107, 122, .26), rgba(255, 107, 122, .1));
+}
+.jc-topbar .jc-regime-chip.is-bear .jc-regime-dot {
+  background: #fda4af;
+  box-shadow: 0 0 0 3px rgba(253, 164, 175, .2), 0 0 10px rgba(253, 164, 175, .7);
+  animation: regimeDotPulse 2.4s var(--ease) infinite;
+}
+.jc-topbar .jc-regime-chip.is-loading { border-style: dashed; border-color: rgba(255, 255, 255, .26); }
+.jc-topbar .jc-regime-chip.is-loading .jc-regime-dot { animation: regimeDotPulse 1.5s var(--ease) infinite; }
+.jc-topbar .jc-regime-chip.is-loading .jc-regime-label { color: var(--banner-sub); font-weight: 600; }
+
+@keyframes cdSoonPulse {
+  0%, 100% { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .14), 0 0 0 0 rgba(255, 107, 122, .38); }
+  50% { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .14), 0 0 14px -2px rgba(255, 107, 122, .75); }
+}
+@keyframes regimeDotPulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.22); opacity: .72; }
+}
+
+/* ============================================================
+   Price alerts — topbar trigger, badge, glass drawer, chart toast
+   ============================================================ */
+.jc-alerts-wrap { position: relative; display: inline-flex; align-items: center; flex: none; }
+.jc-topbar .jc-alerts-btn { position: relative; gap: 6px; }
+.jc-alerts-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--gold) 60%, transparent);
+  background: linear-gradient(180deg, var(--gold-hi), var(--gold));
+  color: #1a1405;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -.02em;
+  box-shadow: 0 0 12px -4px var(--gold);
+  animation: badgePop .42s var(--spring) both;
+}
+@keyframes badgePop {
+  0% { transform: scale(.4); opacity: 0; }
+  62% { transform: scale(1.18); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+/* drawer hangs off the right edge of its trigger so it can never push the page wider */
+.jc-popover.jc-alerts-drawer {
+  top: calc(100% + 8px);
+  right: 0;
+  left: auto;
+  width: min(360px, calc(100vw - 24px));
+  max-height: min(70dvh, 540px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  gap: 8px;
+  padding: 9px;
+  z-index: 40;
+}
+.jc-alerts-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: var(--ctl-xs);
+  min-width: 0;
+}
+.jc-alerts-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--gold-hi);
+  letter-spacing: .01em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-theme="light"] .jc-alerts-title { color: var(--gold); }
+.jc-alerts-head-actions { display: inline-flex; align-items: center; flex: none; gap: 4px; }
+
+.jc-alerts-form {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--inset) 92%, var(--card)), var(--inset));
+  box-shadow: inset 0 1px 0 var(--specular);
+}
+/* Baseline-First: input + condition segment share one row height, neither can overflow */
+.jc-alerts-row { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: var(--ctl); }
+.jc-alerts-px-input { flex: 1 1 auto; min-width: 0; font-family: var(--mono); font-weight: 700; }
+.jc-alerts-cond-seg,
+.jc-alerts-preset-seg { flex: none; min-height: var(--ctl); background: var(--card); }
+.jc-alerts-cond-seg .jc-lrc-btn { min-height: 22px; }
+.jc-alerts-preset-seg { display: flex; flex-wrap: wrap; row-gap: 2px; }
+.jc-alerts-preset-seg .jc-lrc-btn { min-height: 20px; }
+.jc-alerts-note-input { flex: 1 1 auto; min-width: 0; }
+.jc-alerts-add-btn {
+  flex: none;
+  min-height: var(--ctl);
+  border-color: var(--gold-line);
+  color: var(--gold-hi);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--gold) 22%, var(--btn)), var(--btn));
+}
+[data-theme="light"] .jc-alerts-add-btn { color: var(--gold); }
+.jc-alerts-add-btn:hover:not(:disabled) { box-shadow: 0 0 16px -8px var(--gold), var(--shadow-lift); }
+.jc-alerts-err {
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--red-line);
+  background: var(--red-bg);
+  color: var(--red);
+  font-size: 11px;
+  font-weight: 600;
+  animation: popIn .18s var(--ease) both;
+}
+
+.jc-alerts-list-wrap { display: grid; gap: 5px; min-width: 0; }
+.jc-alerts-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: var(--ctl-xs);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--dim);
+}
+.jc-alerts-empty {
+  padding: 12px 8px;
+  border-radius: 7px;
+  border: 1px dashed var(--line-strong);
+  background: var(--inset);
+  color: var(--hint);
+  font-size: 11px;
+  text-align: center;
+}
+.jc-alerts-list { display: grid; gap: 4px; min-width: 0; }
+.jc-alert-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  min-height: 28px;
+  padding: 4px 5px 4px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--gold) 45%, transparent);
+  transition: border-color .18s var(--ease), transform .2s var(--ease), box-shadow .2s var(--ease);
+  animation: cardIn .3s var(--ease) both;
+}
+.jc-alert-item:hover { border-color: var(--gold-line); transform: translateX(2px); }
+.jc-alert-item.is-triggered {
+  background: var(--inset);
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--green) 55%, transparent);
+  opacity: .78;
+}
+.jc-alert-main { display: flex; align-items: center; flex: 1 1 auto; gap: 6px; min-width: 0; }
+.jc-alert-sym { font-size: 11.5px; font-weight: 700; color: var(--text); white-space: nowrap; }
+.jc-alert-cond { font-size: 10.5px; font-weight: 700; white-space: nowrap; }
+.jc-alert-px { font-family: var(--mono); font-size: 11.5px; font-weight: 700; color: var(--text); white-space: nowrap; }
+.jc-alert-time { font-size: 10px; color: var(--hint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.jc-alert-note {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 10.5px;
+  color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.jc-alert-del {
+  flex: none;
+  width: 20px;
+  min-height: 20px;
+  padding: 0;
+  border-radius: 5px;
+  color: var(--hint);
+}
+.jc-alert-del:hover:not(:disabled) { border-color: var(--red-line); background: var(--red-bg); color: var(--red); }
+
+/* floating confirmation toast inside the chart column */
+.jc-alert-toast {
+  position: absolute;
+  bottom: 14px;
+  right: 14px;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 28px);
+  min-height: var(--ctl);
+  padding: 5px 6px 5px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--gold-line);
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(12px) saturate(1.3);
+  backdrop-filter: blur(12px) saturate(1.3);
+  box-shadow:
+    inset 0 1px 0 var(--specular),
+    0 0 0 1px color-mix(in srgb, var(--gold) 16%, transparent),
+    var(--pop-shadow);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  animation: toastIn .3s var(--spring) both;
+}
+.jc-alert-toast > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@keyframes toastIn {
+  from { opacity: 0; transform: translateY(12px) scale(.96); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ============================================================
+   Derivatives telemetry bar — one compact instrument row under the toolbar
+   ============================================================ */
+.jc-deriv-bar {
+  position: relative;
+  flex: none;
+  min-width: 0;
+  padding: 4px 13px;
+  background:
+    radial-gradient(70% 240% at 50% 0%, color-mix(in srgb, var(--gold) 5%, transparent), transparent 72%),
+    var(--inset);
+  border-bottom: 1px solid var(--line);
+  box-shadow: inset 0 1px 0 var(--specular);
+  overflow: hidden;
+}
+.jc-deriv-bar::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -1px 0;
+  height: 1px;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--gold) 24%, transparent), transparent);
+  opacity: .55;
+}
+/* single row; if the numbers outgrow the width the strip scrolls itself, never the page */
+.jc-deriv-strip {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px 14px;
+  min-width: 0;
+  min-height: var(--ctl-xs);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  overscroll-behavior-x: contain;
+}
+.jc-deriv-strip::-webkit-scrollbar { display: none; }
+.jc-deriv-strip.is-loading { justify-content: flex-start; }
+.jc-deriv-loading {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--ctl-xs);
+  font-size: 11px;
+  color: var(--hint);
+  white-space: nowrap;
+}
+.jc-deriv-item {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  min-height: var(--ctl-xs);
+  white-space: nowrap;
+  cursor: default;
+}
+/* hairline separators between readouts instead of boxes: keeps the row razor-thin */
+.jc-deriv-item + .jc-deriv-item { padding-left: 14px; box-shadow: inset 1px 0 0 color-mix(in srgb, var(--line-strong) 70%, transparent); }
+.jc-deriv-k {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  color: var(--hint);
+}
+.jc-deriv-v {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--soft);
+  letter-spacing: -.01em;
+}
+.jc-deriv-v.pos { color: var(--green); }
+.jc-deriv-v.neg { color: var(--red); }
+.jc-deriv-signal {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  min-height: var(--ctl-xs);
+  margin-left: auto;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--btn);
+  color: var(--dim);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  box-shadow: inset 0 1px 0 var(--specular);
+}
+.jc-deriv-signal.is-bull { border-color: var(--green-line); background: var(--green-bg); color: var(--green); box-shadow: inset 0 1px 0 var(--specular), 0 0 14px -10px var(--green); }
+.jc-deriv-signal.is-bear { border-color: var(--red-line); background: var(--red-bg); color: var(--red); box-shadow: inset 0 1px 0 var(--specular), 0 0 14px -10px var(--red); }
+.jc-deriv-signal.is-warn { border-color: var(--warn-line); background: var(--warn-bg); color: var(--warn); }
+.jc-deriv-signal.is-flat { color: var(--dim); }
+
+/* ============================================================
+   Toolbar swatches + R:R planner
+   ============================================================ */
+/* CVD: emerald accumulation over crimson distribution */
+.sw-cvd { background: linear-gradient(135deg, #3ddc8c 50%, #ff6b7a 50%); }
+/* Volume profile: horizontal shelf of value-area rows */
+.sw-vpvr { background: linear-gradient(90deg, #38bdf8 0 40%, #f7c631 40% 72%, #38bdf8 72%); }
+/* Risk plan: target green above, stop red below, entry hairline between */
+.sw-risk { background: linear-gradient(180deg, #3ddc8c 0 42%, #f7c631 42% 58%, #ff6b7a 58%); }
+[data-theme="light"] .sw-vpvr { background: linear-gradient(90deg, #0047ab 0 40%, #c79e4a 40% 72%, #0047ab 72%); }
+
+.jc-risk-edit-btn {
+  min-height: var(--ctl-xs);
+  padding: 0 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--inset);
+  font-family: var(--font);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.jc-risk-edit-btn:hover { border-color: var(--gold); color: var(--text); background: var(--btn); }
+.jc-risk-edit-btn.is-on {
+  border-color: var(--gold);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--gold) 24%, var(--btn)), var(--btn));
+  color: var(--gold-hi);
+  box-shadow: inset 0 1px 0 var(--specular), 0 0 14px -8px var(--gold);
+}
+[data-theme="light"] .jc-risk-edit-btn.is-on { color: var(--gold); }
+
+/* planner floats over the chart, clear of .chart-hud (top-left) and .pane-ctrl (right: 76px) */
+.jc-popover.jc-risk-pop {
+  top: 38px;
+  right: 78px;
+  left: auto;
+  width: min(336px, calc(100% - 20px));
+  max-height: min(calc(100% - 52px), 560px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  z-index: 12;
+  gap: 8px;
+  padding: 9px;
+}
+/* dragged free: fixed to the viewport, so every size is viewport-relative, not pane-relative */
+.jc-popover.jc-risk-pop.is-floating {
+  width: min(336px, calc(100vw - 16px));
+  max-height: min(calc(100dvh - 16px), 560px);
+  margin: 0;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--gold) 10%, transparent), var(--pop-shadow);
+}
+/* grabbed: no transition so the window tracks the pointer 1:1, plus a champagne specular rim */
+.jc-popover.jc-risk-pop.is-dragging {
+  transition: none;
+  border-color: var(--gold-line);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--gold) 28%, transparent),
+    var(--pop-shadow),
+    var(--shadow-lift);
+  cursor: grabbing;
+}
+.jc-risk-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: var(--ctl-xs);
+  min-width: 0;
+  padding-bottom: 3px;
+  border-bottom: 1px solid transparent;
+  border-radius: 6px 6px 0 0;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  transition: border-color .15s var(--ease);
+}
+/* hover cue uses only the already-reserved 3px gutter, so the head never changes height */
+.jc-risk-head:hover { border-bottom-color: var(--gold-line); }
+.jc-popover.jc-risk-pop.is-dragging .jc-risk-head { cursor: grabbing; border-bottom-color: var(--gold-line); }
+.jc-risk-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.jc-risk-grip {
+  flex: none;
+  fill: currentColor;
+  color: var(--muted);
+  opacity: .68;
+  transition: color .15s var(--ease), opacity .15s var(--ease);
+}
+.jc-risk-head:hover .jc-risk-grip,
+.jc-popover.jc-risk-pop.is-dragging .jc-risk-grip { color: var(--gold-hi); opacity: 1; }
+[data-theme="light"] .jc-risk-head:hover .jc-risk-grip,
+[data-theme="light"] .jc-popover.jc-risk-pop.is-dragging .jc-risk-grip { color: var(--gold); }
+.jc-risk-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--gold-hi);
+  letter-spacing: .01em;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-theme="light"] .jc-risk-title { color: var(--gold); }
+.jc-risk-head-actions { display: inline-flex; align-items: center; flex: none; gap: 4px; }
+
+.jc-risk-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.jc-risk-side-seg,
+.jc-risk-lev-seg { flex: none; min-height: var(--ctl); background: var(--card); }
+.jc-risk-side-seg { flex: 1 1 auto; min-width: 0; }
+.jc-risk-side-btn {
+  flex: 1 1 0;
+  justify-content: center;
+  min-height: 22px;
+  padding: 0 10px;
+  font-family: var(--font);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .04em;
+}
+.jc-risk-side-btn.is-long.is-on {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--green) 30%, var(--btn)), var(--btn));
+  color: var(--green);
+  box-shadow: inset 0 0 0 1px var(--green-line), 0 0 14px -9px var(--green);
+}
+.jc-risk-side-btn.is-short.is-on {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--red) 30%, var(--btn)), var(--btn));
+  color: var(--red);
+  box-shadow: inset 0 0 0 1px var(--red-line), 0 0 14px -9px var(--red);
+}
+.jc-risk-lev-seg .jc-lrc-btn,
+.jc-risk-rr-seg .jc-lrc-btn { min-height: 22px; }
+
+.jc-risk-inputs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.jc-risk-field { display: grid; gap: 3px; min-width: 0; }
+.jc-risk-field-lbl {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.jc-risk-input {
+  width: 100%;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 700;
+  text-align: right;
+}
+
+.jc-risk-rr-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 5px 8px; min-width: 0; }
+.jc-risk-rr-lbl { font-size: 11px; font-weight: 600; color: var(--dim); white-space: nowrap; }
+.jc-risk-rr-seg { flex: none; min-height: var(--ctl-xs); background: var(--card); }
+.jc-risk-warn {
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--warn-line);
+  background: var(--warn-bg);
+  color: var(--warn);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.35;
+  animation: popIn .18s var(--ease) both;
+}
+
+.jc-risk-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
+.jc-risk-metric {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding: 5px 7px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  transition: border-color .18s var(--ease), transform .2s var(--ease);
+}
+.jc-risk-metric:hover { border-color: var(--gold-line); transform: translateY(-1px); }
+.jc-risk-mk {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.jc-risk-mv {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.jc-risk-mv.gold { color: var(--gold-hi); }
+[data-theme="light"] .jc-risk-mv.gold { color: var(--gold); }
+.jc-risk-foot {
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--hint);
+  padding: 1px 2px 2px;
+}
+
+/* ============================================================
+   Scanner: volatility squeeze tag inside the coin cell
+   ============================================================ */
+.sc-sqz-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: 14px;
+  padding: 0 4px;
+  border-radius: 3px;
+  border: 1px solid var(--gold-line);
+  background: color-mix(in srgb, var(--gold) 16%, transparent);
+  color: var(--gold-hi);
+  font-family: var(--font);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: .02em;
+  white-space: nowrap;
+  cursor: default;
+}
+[data-theme="light"] .sc-sqz-tag { color: var(--gold); background: color-mix(in srgb, var(--gold) 11%, transparent); }
+
 /* Responsive stack */
 @media (max-width: 1080px) {
   .jc-shell { height: auto; min-height: 100dvh; overflow: visible; }
@@ -1955,6 +2783,26 @@ button, input { font: inherit; color: inherit; }
   .jc-qmode-btn, .coin-act-btn { padding: 0 6px; }
   .sc-top { flex-wrap: wrap; row-gap: 5px; }
   .sc-top .jc-input { flex: 1 1 100%; }
+  .jc-deriv-bar { padding: 4px 9px; }
+  /* :not(.is-floating) — a window the user dragged keeps its own position on narrow screens */
+  .jc-popover.jc-risk-pop:not(.is-floating) { right: 10px; top: 38px; width: calc(100% - 20px); }
+  /* prevents left/right clipping on narrow mobile screens when the topbar wraps */
+  .jc-popover.jc-alerts-drawer {
+    position: fixed;
+    top: 54px;
+    left: 12px;
+    right: 12px;
+    width: auto;
+    max-height: 74dvh;
+  }
+  .jc-alert-toast { bottom: 10px; right: 10px; max-width: calc(100% - 20px); }
+  .jc-github-link { padding: 0 7px; gap: 5px; }
+}
+
+@media (max-width: 480px) {
+  /* icon-only on phones — the label is the first thing to drop so the topbar never scrolls sideways */
+  .jc-github-link { padding: 0 6px; }
+  .jc-github-link > span { display: none; }
 }
 
 /* ---------- Motion graphics keyframes ---------- */
@@ -2023,43 +2871,186 @@ button, input { font: inherit; color: inherit; }
   100% { background-position: 175% 0; opacity: 0; }
 }
 
-/* ---------- Market-table cell tick highlight (ForecastPanel px / 1h / 24h) ---------- */
-.sc-tick { display: inline-block; padding: 0 3px; margin: 0 -3px; border-radius: 4px; will-change: background-color, transform; }
-.sc-tick-up { animation: scTickUp .75s var(--ease) both; }
-.sc-tick-down { animation: scTickDown .75s var(--ease) both; }
-@keyframes scTickUp {
-  0% {
-    background-color: color-mix(in srgb, var(--green) 30%, transparent);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--green) 42%, transparent);
-    transform: scale(1.04);
-  }
-  42% {
-    background-color: color-mix(in srgb, var(--green) 13%, transparent);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--green) 16%, transparent);
-    transform: scale(1);
-  }
-  100% {
-    background-color: transparent;
-    box-shadow: inset 0 0 0 1px transparent;
-    transform: scale(1);
-  }
+/* ---------- Airport FIDS split-flap (Solari board) character motion ----------
+   Only the characters that actually changed fold on a centre hinge, left to right.
+   Every moving part is a ::before / ::after / .fl overlay inside the character cell,
+   so an unchanged digit costs exactly zero animation and the row never reflows.
+   Hero cells get a hairline of breathing room around each tile; compact cells (11px table
+   columns, coin pills) zero it out and flip as a single card, so a narrow column keeps its
+   exact width and scrollWidth stays <= innerWidth. */
+.sf { display: inline; }
+.sf-num {
+  font-family: var(--mono);
+  font-size: .96em;
+  font-variant-ligatures: none;
+  font-variant-numeric: tabular-nums;
 }
-@keyframes scTickDown {
-  0% {
-    background-color: color-mix(in srgb, var(--red) 30%, transparent);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--red) 42%, transparent);
-    transform: scale(1.04);
-  }
-  42% {
-    background-color: color-mix(in srgb, var(--red) 13%, transparent);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--red) 16%, transparent);
-    transform: scale(1);
-  }
-  100% {
-    background-color: transparent;
-    box-shadow: inset 0 0 0 1px transparent;
-    transform: scale(1);
-  }
+.sc-table .sf-num { font-size: 1em; }
+.flap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: content-box;
+  height: 1.25em;
+  line-height: 1;
+  vertical-align: baseline;
+  isolation: isolate;
+  perspective: 80px;
+  /* breathing room so two adjacent folding tiles never clip into each other mid-flip */
+  padding-inline: 2px;
+  margin-inline: 1px;
+  border-radius: 3px;
+  --tint: var(--flap-new);
+  /* opaque tile fill: a landing leaf never lets the neighbouring glyph read through */
+  background: color-mix(in srgb, var(--tint) 16%, var(--flap-tile));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tint) 42%, transparent);
+  animation: none;
+}
+.sf-ch { width: 1ch; }
+.sf-new .flap { --tint: var(--flap-new); }
+.sf-up .flap { --tint: var(--green); }
+.sf-down .flap { --tint: var(--red); }
+/* tinted slot tile behind the character (never above the glyph) */
+.flap::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: 3px;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--tint) 20%, var(--flap-tile));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tint) 50%, transparent);
+  opacity: 0;
+  animation: flapTile 1.05s ease-in-out var(--d, 0ms) both;
+}
+/* hairline hinge seam across the middle of the tile */
+.flap::after {
+  content: "";
+  position: absolute;
+  left: 1px;
+  right: 1px;
+  top: calc(50% - .5px);
+  height: 1px;
+  z-index: 3;
+  pointer-events: none;
+  background: var(--flap-seam);
+  opacity: 0;
+  animation: flapSeam .9s ease-in-out var(--d, 0ms) both;
+}
+/* long words skip the 3D fold so a nowrap cell keeps its ellipsis */
+.flap-flat { animation: flatIn .5s ease-out var(--d, 0ms) both; }
+.flap-flat::after { display: none; }
+
+/* ---- Compact Solari flip (11px table cells + coin pills) ----
+   No two-half leaves at all: the whole character cell is one opaque card that flips on its
+   own horizontal axis. Zero half-slicing smudge at 11px, zero horizontal shift, and the
+   transform/opacity pair stays entirely on the GPU compositor. */
+.sf-compact .flap {
+  padding-inline: 0;
+  margin-inline: 0;
+  perspective: 120px;
+}
+.sf-compact.sf-down .flap,
+.sf-compact.sf-new .flap {
+  animation: compactFlipDown .26s cubic-bezier(.22, 1.2, .45, 1) var(--d, 0ms) both;
+}
+.sf-compact.sf-up .flap {
+  animation: compactFlipUp .26s cubic-bezier(.22, 1.2, .45, 1) var(--d, 0ms) both;
+}
+.sf-compact .flap::before {
+  border-radius: 2px;
+  animation: flapTile .95s ease-out var(--d, 0ms) both;
+}
+/* hinge line stays a whisper at 11px so it reads as a crease, not a strikethrough */
+.sf-compact .flap::after { animation: flapSeamCompact .7s ease-out var(--d, 0ms) both; }
+/* a long word in a compact cell still just fades in — specificity has to beat the flip above */
+.sf-compact.sf-new .flap-flat,
+.sf-compact.sf-up .flap-flat,
+.sf-compact.sf-down .flap-flat { animation: flatIn .5s ease-out var(--d, 0ms) both; }
+/* the three folding leaves: old half that waits, old half that folds away, new half that lands */
+.fl {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  border-radius: 3px;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--tint) 20%, var(--flap-tile));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tint) 50%, transparent);
+  backface-visibility: hidden;
+  transform-origin: 50% 50%;
+}
+.fl-stay {
+  clip-path: inset(50% 0 0 0);
+  animation: flapGone 1ms linear calc(var(--d, 0ms) + 420ms) forwards;
+}
+.fl-out {
+  clip-path: inset(0 0 50% 0);
+  animation: foldOutDown .18s cubic-bezier(.5, 0, .85, .4) var(--d, 0ms) forwards;
+}
+.fl-in {
+  z-index: 2;
+  clip-path: inset(50% 0 0 0);
+  animation:
+    foldInDown .24s cubic-bezier(.22, 1.25, .45, 1) calc(var(--d, 0ms) + 180ms) both,
+    flapGone 1ms linear calc(var(--d, 0ms) + 440ms) forwards;
+}
+/* rising value: the board folds the other way round */
+.sf-up .fl-stay { clip-path: inset(0 0 50% 0); }
+.sf-up .fl-out { clip-path: inset(50% 0 0 0); animation-name: foldOutUp; }
+.sf-up .fl-in { clip-path: inset(0 0 50% 0); animation-name: foldInUp, flapGone; }
+
+@keyframes flapTile {
+  0% { opacity: 1; }
+  58% { opacity: .5; }
+  100% { opacity: 0; }
+}
+@keyframes flapSeam {
+  0%, 48% { opacity: .9; }
+  100% { opacity: 0; }
+}
+@keyframes flapSeamCompact {
+  0%, 44% { opacity: .45; }
+  100% { opacity: 0; }
+}
+/* retire a finished leaf without touching layout */
+@keyframes flapGone { to { opacity: 0; visibility: hidden; } }
+/* every fold is transform + opacity only: no filter: brightness/saturate anywhere, so the
+   whole Solari board animates on the compositor and never triggers a paint of the text */
+@keyframes foldOutDown {
+  0% { transform: rotateX(0deg); opacity: 1; }
+  100% { transform: rotateX(-90deg); opacity: .55; }
+}
+@keyframes foldInDown {
+  0% { transform: rotateX(90deg); opacity: .6; }
+  100% { transform: rotateX(0deg); opacity: 1; }
+}
+@keyframes foldOutUp {
+  0% { transform: rotateX(0deg); opacity: 1; }
+  100% { transform: rotateX(90deg); opacity: .55; }
+}
+@keyframes foldInUp {
+  0% { transform: rotateX(-90deg); opacity: .6; }
+  100% { transform: rotateX(0deg); opacity: 1; }
+}
+/* compact cells: one single-piece card flip, direction-aware */
+@keyframes compactFlipDown {
+  0% { transform: rotateX(72deg); opacity: .35; }
+  100% { transform: rotateX(0deg); opacity: 1; }
+}
+@keyframes compactFlipUp {
+  0% { transform: rotateX(-72deg); opacity: .35; }
+  100% { transform: rotateX(0deg); opacity: 1; }
+}
+@keyframes flatIn {
+  from { opacity: .2; }
+  to { opacity: 1; }
 }
 /* eco-tier fallback: flat colour tint only, no glow / sweep / scale */
 @keyframes tintUp {
@@ -2116,13 +3107,21 @@ button, input { font: inherit; color: inherit; }
   .wbar-fill, .gauge-fill { transform: none !important; }
   .spx-sweep, .radar-arm, .shm-row { display: none; }
   /* price / percent ticks: value still updates, the luminous flash does not run at all */
-  .jc-flash, .jc-flash.is-up, .jc-flash.is-down,
-  .sc-tick, .sc-tick-up, .sc-tick-down {
+  .jc-flash, .jc-flash.is-up, .jc-flash.is-down {
     background: transparent !important;
     box-shadow: none !important;
     transform: none !important;
   }
   .jc-flash.is-up::after, .jc-flash.is-down::after { display: none; }
+  /* split-flap: the new value is simply there — no folding leaf, no tile, no hinge seam */
+  .fl, .flap::before, .flap::after { display: none !important; }
+  .flap {
+    animation: none !important;
+    padding-inline: 0;
+    margin-inline: 0;
+    background: none !important;
+    box-shadow: none !important;
+  }
   /* dock / float / splitter / star: keep the static end-state, drop every moving part */
   .dock-panel.is-float, .dock-zone, .dock-overlay { opacity: 1 !important; transform: none !important; }
   .dock-head-sheen { display: none; }
@@ -2130,6 +3129,15 @@ button, input { font: inherit; color: inherit; }
   .coin-pill-star.is-fav, .sc-star-btn.is-fav { transform: none !important; }
   .dock-zone.is-hot { transform: none !important; box-shadow: 0 0 0 2px var(--gold), inset 0 0 0 1px color-mix(in srgb, var(--gold-hi) 40%, transparent); }
   .dock-group-tab, .dock-group-tab.is-on, .dock-group-mode-btn, .dock-group-mode-btn.is-on { transform: none !important; }
+  /* Fibo draw guide: banner simply appears at its resting place, the beacon stops breathing */
+  .fibo-draw-banner {
+    opacity: 1 !important;
+    transform: translateX(-50%) !important;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background: color-mix(in srgb, var(--card) 96%, transparent);
+  }
+  .fibo-draw-dot { box-shadow: 0 0 0 3px color-mix(in srgb, var(--gold) 24%, transparent) !important; opacity: 1 !important; }
 }
 
 /* ============================================================
@@ -2151,7 +3159,8 @@ button, input { font: inherit; color: inherit; }
 /* .pane-ctrl + .chart-hud are excluded: they are opaque at every tier (no blur to halve) */
 :root[data-perf="balanced"] .jc-popover,
 :root[data-perf="balanced"] .dock-panel.is-float,
-:root[data-perf="balanced"] .dock-overlay {
+:root[data-perf="balanced"] .dock-overlay,
+:root[data-perf="balanced"] .fibo-draw-banner {
   -webkit-backdrop-filter: blur(8px);
   backdrop-filter: blur(8px);
 }
@@ -2163,10 +3172,17 @@ button, input { font: inherit; color: inherit; }
 /* ---- Eco tier: zero backdrop-filter, solid surfaces, no ambient motion ---- */
 :root[data-perf="eco"] .jc-popover,
 :root[data-perf="eco"] .dock-panel.is-float,
-:root[data-perf="eco"] .dock-overlay {
+:root[data-perf="eco"] .dock-overlay,
+:root[data-perf="eco"] .fibo-draw-banner {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
 }
+/* Eco: the Fibo guide becomes an opaque pill and the beacon stops its infinite pulse */
+:root[data-perf="eco"] .fibo-draw-banner {
+  background: color-mix(in srgb, var(--card) 96%, transparent);
+  animation: fiboBannerIn .14s var(--ease) both;
+}
+:root[data-perf="eco"] .fibo-draw-dot { animation: none; opacity: .9; }
 /* opaque surface replaces the blurred one so Dark Obsidian and Light Porcelain both stay razor-sharp */
 :root[data-perf="eco"] .jc-popover,
 :root[data-perf="eco"] .dock-panel.is-float {
@@ -2192,10 +3208,21 @@ button, input { font: inherit; color: inherit; }
 /* tick highlights degrade to a short flat tint: no sweep layer, no glow, no scale */
 :root[data-perf="eco"] .jc-flash.is-up::after,
 :root[data-perf="eco"] .jc-flash.is-down::after { display: none; }
-:root[data-perf="eco"] .jc-flash.is-up,
-:root[data-perf="eco"] .sc-tick-up { animation: tintUp .4s linear both; box-shadow: none; }
-:root[data-perf="eco"] .jc-flash.is-down,
-:root[data-perf="eco"] .sc-tick-down { animation: tintDown .4s linear both; box-shadow: none; }
+:root[data-perf="eco"] .jc-flash.is-up { animation: tintUp .4s linear both; box-shadow: none; }
+:root[data-perf="eco"] .jc-flash.is-down { animation: tintDown .4s linear both; box-shadow: none; }
+/* eco tier: keep the flat directional tint, drop the whole 3D split-flap overlay cost */
+:root[data-perf="eco"] .fl,
+:root[data-perf="eco"] .flap::before,
+:root[data-perf="eco"] .flap::after { display: none !important; }
+:root[data-perf="eco"] .flap {
+  animation: none;
+  padding-inline: 0;
+  margin-inline: 0;
+  background: none;
+  box-shadow: none;
+}
+:root[data-perf="eco"] .sf-up .flap { animation: tintUp .4s linear both; }
+:root[data-perf="eco"] .sf-down .flap { animation: tintDown .4s linear both; }
 /* snappier interaction feedback: short transitions keep drag + scroll responsive on low-spec hardware */
 :root[data-perf="eco"] .dock-panel,
 :root[data-perf="eco"] .dock-zone,

@@ -1,25 +1,23 @@
 "use client";
 
-import { useEffect, useMemo, useRef, type CSSProperties } from "react";
+import { useMemo, useState, type CSSProperties } from "react";
+import {
+  compareFormattedDecimals,
+  flapTokens,
+  graphemes,
+  leadNumber,
+  type FlapToken,
+} from "@/lib/splitFlap";
 
 /* JChart — Luxury Motion Graphics kit.
    Pure React + inline SVG + CSS (zero extra dependency). Every animation is defined in
-   globals.css so `@media (prefers-reduced-motion: reduce)` can switch all of it off at once. */
+   globals.css so `@media (prefers-reduced-motion: reduce)` and `:root[data-perf="eco"]`
+   can switch all of it off at once — no runtime media query, so SSR stays deterministic. */
 
 export type MotionTone = "up" | "down" | "flat";
 
 export function toneFromDirection(direction: "BULLISH" | "BEARISH" | "NEUTRAL"): MotionTone {
   return direction === "BULLISH" ? "up" : direction === "BEARISH" ? "down" : "flat";
-}
-
-function prefersReduced(): boolean {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
-  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
-
-function isEcoPerf(): boolean {
-  if (typeof document === "undefined") return false;
-  return document.documentElement.dataset.perf === "eco";
 }
 
 function clampPct(v: number): number {
@@ -58,82 +56,156 @@ export function LiveTelemetry({ tone = "flat" }: { tone?: MotionTone }) {
   );
 }
 
-/* ---------- Smooth number motion + directional tick flash ---------- */
+/* ---------- Airport split-flap (Solari board) character motion ---------- */
+
+const FLAP_STAGGER_MS = 38; // snappy left-to-right cascade tuned for the 3-second live tick
+const FLAP_STAGGER_MAX_MS = 360; // cap so even a long label settles well before the next tick
+const FLAP_3D_MAX = 16; // longer words fold flat so a nowrap cell keeps its ellipsis
+
+type FlapDir = -1 | 0 | 1;
+
+function FlapOverlays({ old, text }: { old: string; text: string }) {
+  return (
+    <>
+      <span className="fl fl-stay" aria-hidden="true">{old}</span>
+      <span className="fl fl-out" aria-hidden="true">{old}</span>
+      <span className="fl fl-in" aria-hidden="true">{text}</span>
+    </>
+  );
+}
+
+interface FlapState {
+  value: string;
+  resetKey: string | undefined;
+  toks: FlapToken[];
+  dir: FlapDir;
+  gen: number;
+}
+
+/**
+ * Airport split-flap board: when `value` changes, only the characters that actually differ fold
+ * on a centre hinge, left to right; unchanged characters stay perfectly still.
+ * `resetKey` marks a brand-new context (another coin, another horizon) — that render lands every
+ * character calmly with `dir: 0`, so switching coins never fakes an up/down flip.
+ * `compact` drops the two-half leaf overlays entirely: an 11px table cell flips as one crisp
+ * GPU card (see `.sf-compact .flap` in globals.css), which kills the half-cut glyph smudge and
+ * cuts the animated DOM nodes per character from four to one.
+ */
+export function SplitFlap({
+  value,
+  direction,
+  compact,
+  resetKey,
+  className,
+}: {
+  value: string;
+  direction?: -1 | 0 | 1;
+  compact?: boolean;
+  resetKey?: string;
+  className?: string;
+}) {
+  const [st, setSt] = useState<FlapState>(() => ({
+    value,
+    resetKey,
+    toks: flapTokens(value, value),
+    dir: 0,
+    gen: 0,
+  }));
+
+  let cur = st;
+  if (st.resetKey !== resetKey) {
+    cur = { value, resetKey, toks: flapTokens(value, value), dir: 0, gen: st.gen + 1 };
+  } else if (st.value !== value) {
+    cur = {
+      value,
+      resetKey,
+      toks: flapTokens(st.value, value),
+      dir: direction ?? compareFormattedDecimals(leadNumber(st.value), leadNumber(value)),
+      gen: st.gen + 1,
+    };
+  }
+  // adjust state while rendering (React's documented pattern) so the first paint of the new value already flips
+  if (cur !== st) setSt(cur);
+
+  let k = 0;
+  const delay = () =>
+    ({ "--d": `${Math.min(k++ * FLAP_STAGGER_MS, FLAP_STAGGER_MAX_MS)}ms` }) as CSSProperties;
+  const tone = cur.dir > 0 ? "up" : cur.dir < 0 ? "down" : "new";
+
+  return (
+    <span
+      key={cur.gen}
+      className={`sf sf-${tone}${compact ? " sf-compact" : ""}${className ? ` ${className}` : ""}`}
+    >
+      {cur.toks.map((t, i) => {
+        if (t.kind === "space") return t.text;
+        if (t.kind === "num") {
+          return (
+            <span key={i} className="sf-num">
+              {t.chars.map((c, j) => {
+                if (!c.flip) return c.text;
+                return (
+                  <span key={j} className="flap sf-ch" style={delay()}>
+                    {c.text}
+                    {!compact && <FlapOverlays old={c.old} text={c.text} />}
+                  </span>
+                );
+              })}
+            </span>
+          );
+        }
+        if (!t.flip) return t.text;
+        const flat = graphemes(t.text).length > FLAP_3D_MAX;
+        return (
+          <span key={i} className={flat ? "flap flap-word flap-flat" : "flap flap-word"} style={delay()}>
+            {t.text}
+            {!flat && !compact && <FlapOverlays old={t.old} text={t.text} />}
+          </span>
+        );
+      })}
+    </span>
+  );
+}
+
+/* ---------- Split-flap number motion + directional tile tint ---------- */
 export function AnimatedPrice({
   value,
   format,
   className,
   flashClassName,
-  duration = 420,
+  compact,
+  resetKey,
 }: {
   value: number;
   format: (v: number) => string;
   className?: string;
   flashClassName?: string;
+  /** accepted for call-site compatibility; the tile tint timing now lives entirely in CSS */
   duration?: number;
+  compact?: boolean;
+  resetKey?: string;
 }) {
-  const wrapRef = useRef<HTMLSpanElement>(null);
-  const textRef = useRef<HTMLSpanElement>(null);
-  const fromRef = useRef(value);
-  const rafRef = useRef(0);
-  const flashTimerRef = useRef(0);
-  const formatRef = useRef(format);
-  formatRef.current = format;
-  const initialText = useRef(format(value));
+  const [st, setSt] = useState<{ value: number; resetKey: string | undefined; dir: FlapDir; gen: number }>(
+    () => ({ value, resetKey, dir: 0, gen: 0 }),
+  );
 
-  useEffect(() => {
-    const txt = textRef.current;
-    const wrap = wrapRef.current;
-    if (!txt || !wrap) return;
-    const from = fromRef.current;
-    const to = value;
+  let cur = st;
+  if (st.resetKey !== resetKey) {
+    cur = { value, resetKey, dir: 0, gen: st.gen + 1 };
+  } else if (st.value !== value) {
+    const moved = Number.isFinite(value) && Number.isFinite(st.value) && value !== st.value;
+    cur = { value, resetKey, dir: moved ? (value > st.value ? 1 : -1) : 0, gen: st.gen + 1 };
+  }
+  if (cur !== st) setSt(cur);
 
-    const settle = () => {
-      txt.textContent = formatRef.current(to);
-      fromRef.current = to;
-    };
+  const { dir } = cur;
 
-    if (!Number.isFinite(to) || !Number.isFinite(from) || from === to) {
-      settle();
-      return;
-    }
-
-    wrap.classList.remove("is-up", "is-down");
-    const dir = to > from ? "is-up" : "is-down";
-    // restart the flash keyframes even when the direction repeats
-    void wrap.offsetWidth;
-    wrap.classList.add(dir);
-    window.clearTimeout(flashTimerRef.current);
-    flashTimerRef.current = window.setTimeout(() => wrap.classList.remove("is-up", "is-down"), 900);
-
-    if (prefersReduced() || isEcoPerf()) {
-      settle();
-      return;
-    }
-
-    const t0 = performance.now();
-    const step = (now: number) => {
-      const k = Math.min(1, (now - t0) / duration);
-      const eased = 1 - Math.pow(1 - k, 3);
-      txt.textContent = formatRef.current(from + (to - from) * eased);
-      if (k < 1) rafRef.current = window.requestAnimationFrame(step);
-      else fromRef.current = to;
-    };
-    window.cancelAnimationFrame(rafRef.current);
-    rafRef.current = window.requestAnimationFrame(step);
-    return () => window.cancelAnimationFrame(rafRef.current);
-  }, [value, duration]);
-
-  useEffect(() => () => {
-    window.clearTimeout(flashTimerRef.current);
-    window.cancelAnimationFrame(rafRef.current);
-  }, []);
-
+  // The outer box never lights up: no .is-up / .is-down class, no forced reflow, no timer.
+  // A flash/sweep rectangle sitting on top of the tiles muddied the crisp Solari glyphs —
+  // the directional colour now lives on the tiles themselves (.sf-up / .sf-down in globals.css).
   return (
-    <span ref={wrapRef} className={`jc-flash${flashClassName ? ` ${flashClassName}` : ""}`}>
-      <span ref={textRef} className={className}>
-        {initialText.current}
-      </span>
+    <span className={`jc-flash${flashClassName ? ` ${flashClassName}` : ""}`}>
+      <SplitFlap value={format(value)} direction={dir} compact={compact} resetKey={resetKey} className={className} />
     </span>
   );
 }

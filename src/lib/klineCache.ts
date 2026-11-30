@@ -1,4 +1,4 @@
-import type { Candle, KlineInterval } from "./indicators.ts";
+import type { Candle, KlineInterval, MarketType } from "./indicators.ts";
 
 export interface KlineCacheTtl {
   freshMs: number;
@@ -11,6 +11,7 @@ export type KlineCacheLookup =
 
 interface CacheEntry {
   key: string;
+  market: MarketType;
   symbol: string;
   interval: KlineInterval;
   limit: number;
@@ -42,8 +43,9 @@ export function buildKlineCacheKey(
   interval: KlineInterval,
   limit: number,
   before: number | null,
+  market: MarketType = "um_futures",
 ): string {
-  return `${symbol}|${interval}|${limit}|${before ?? "latest"}`;
+  return `${market}|${symbol}|${interval}|${limit}|${before ?? "latest"}`;
 }
 
 /**
@@ -68,8 +70,9 @@ export class KlineLruCache {
     limit: number,
     before: number | null,
     now = Date.now(),
+    market: MarketType = "um_futures",
   ): KlineCacheLookup {
-    const key = buildKlineCacheKey(symbol, interval, limit, before);
+    const key = buildKlineCacheKey(symbol, interval, limit, before, market);
     const hasBefore = before !== null;
     const ttl = getKlineCacheTtl(interval, hasBefore);
 
@@ -99,12 +102,12 @@ export class KlineLruCache {
       this.map.delete(key);
     }
 
-    // Sub-slice fast-path: if a larger fresh `latest` entry is already cached for this symbol+interval
+    // Sub-slice fast-path: if a larger fresh `latest` entry is already cached for this market+symbol+interval
     if (!hasBefore) {
       let best: CacheEntry | null = null;
       for (const entry of this.map.values()) {
         if (entry.before !== null) continue;
-        if (entry.symbol !== symbol || entry.interval !== interval) continue;
+        if (entry.market !== market || entry.symbol !== symbol || entry.interval !== interval) continue;
         if (entry.candles.length < limit) continue;
         const ageMs = Math.max(0, now - entry.storedAt);
         if (ageMs <= ttl.freshMs && (!best || entry.storedAt > best.storedAt)) {
@@ -136,13 +139,15 @@ export class KlineLruCache {
     candles: Candle[],
     hasMore: boolean,
     now = Date.now(),
+    market: MarketType = "um_futures",
   ): void {
-    const key = buildKlineCacheKey(symbol, interval, limit, before);
+    const key = buildKlineCacheKey(symbol, interval, limit, before, market);
     if (this.map.has(key)) {
       this.map.delete(key);
     }
     this.map.set(key, {
       key,
+      market,
       symbol,
       interval,
       limit,

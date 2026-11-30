@@ -4,6 +4,18 @@
 export const KLINE_INTERVALS = ["15m", "1h", "4h", "1d"] as const;
 export type KlineInterval = (typeof KLINE_INTERVALS)[number];
 
+export const MARKET_TYPES = ["um_futures", "spot", "alpha"] as const;
+export type MarketType = (typeof MARKET_TYPES)[number];
+
+/** Normalize market type against allowlist; missing/empty defaults to "um_futures", unknown returns null. */
+export function normalizeMarketType(raw: unknown): MarketType | null {
+  if (raw === null || raw === undefined) return "um_futures";
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim().toLowerCase();
+  if (trimmed === "") return "um_futures";
+  return (MARKET_TYPES as readonly string[]).includes(trimmed) ? (trimmed as MarketType) : null;
+}
+
 export const LRC_LENGTH_OPTIONS = ["auto", 20, 50, 100, 150, 200, 300] as const;
 export type LrcLengthSetting = (typeof LRC_LENGTH_OPTIONS)[number];
 
@@ -34,6 +46,7 @@ export interface Candle {
   low: number;
   close: number;
   volume: number;
+  takerBuyVolume?: number;
 }
 
 export type RsiDivKind = "bull" | "bear" | "h_bull" | "h_bear";
@@ -81,12 +94,12 @@ export interface LinRegChannel {
   r2: number;
 }
 
-const SYMBOL_RE = /^[A-Z0-9\u4e00-\u9fff]{1,20}USDT$/;
+const SYMBOL_RE = /^[A-Z0-9\u4e00-\u9fff][A-Z0-9_\u4e00-\u9fff]{0,23}USDT$/;
 const BKK_OFFSET_S = 7 * 3600;
 const MONTHS_TH = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
 const p2 = (n: number) => String(n).padStart(2, "0");
 
-/** Strict API validation: uppercase `[A-Z0-9\u4e00-\u9fff]{1,20}USDT`, null if invalid. */
+/** Strict API validation: uppercase `[A-Z0-9\u4e00-\u9fff][A-Z0-9_\u4e00-\u9fff]{0,23}USDT`, null if invalid. */
 export function normalizeSymbol(raw: string | null | undefined): string | null {
   if (typeof raw !== "string") return null;
   const s = raw.trim().toUpperCase();
@@ -150,7 +163,14 @@ export function parseBinanceKlines(raw: unknown): Candle[] {
       continue;
     }
     const time = Math.floor(tMs / 1000);
-    byTime.set(time, { time, open, high, low, close, volume });
+    const candle: Candle = { time, open, high, low, close, volume };
+    if (row.length >= 10) {
+      const tb = Number(row[9]);
+      if (Number.isFinite(tb) && tb >= 0) {
+        candle.takerBuyVolume = tb;
+      }
+    }
+    byTime.set(time, candle);
   }
   return Array.from(byTime.values()).sort((a, b) => a.time - b.time);
 }

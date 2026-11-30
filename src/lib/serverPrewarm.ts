@@ -2,7 +2,13 @@ import { resolveLrcLength, type KlineInterval } from "./indicators.ts";
 import { getSharedForecastCache } from "./forecastCache.ts";
 import { getSharedKlineCache } from "./klineCache.ts";
 import { queryAndCacheKlines } from "./klineFeed.ts";
-import { getCachedSymbolsSnapshot, refreshSymbols, SYMBOLS_FRESH_TTL_MS } from "./symbolsFeed.ts";
+import {
+  applyLivePriceToCandles,
+  getCachedLiveTickerSnapshot,
+  refreshLive24hStats,
+  refreshLiveTickers,
+} from "./liveTickerOverlay.ts";
+import { getCachedSymbolsSnapshot, getSymbolsBaseAgeMs, refreshSymbols, SYMBOLS_BASE_TTL_MS } from "./symbolsFeed.ts";
 import { DEFAULT_FAVORITES } from "./workspaceState.ts";
 
 const WARM_TARGETS: readonly { symbol: string; interval: KlineInterval }[] = [
@@ -14,6 +20,8 @@ const WARM_TARGETS: readonly { symbol: string; interval: KlineInterval }[] = [
 ];
 
 const PREWARM_INTERVAL_MS = 15_000;
+const LIVE_PREWARM_INTERVAL_MS = 2_500;
+const LIVE_24H_PREWARM_INTERVAL_MS = 10_000;
 const STAGGER_MS = 150;
 
 const globalPrewarmStore = globalThis as typeof globalThis & {
@@ -31,17 +39,18 @@ async function runPrewarmCycle(): Promise<void> {
   const klineCache = getSharedKlineCache();
   const forecastCache = getSharedForecastCache();
 
-  // 1. Keep 769-pair market scanner warm
+  // 1. Keep ClickHouse 769-pair base + hybrid snapshot warm
   const symSnap = getCachedSymbolsSnapshot();
-  if (!symSnap || Date.now() - symSnap.updatedAt >= SYMBOLS_FRESH_TTL_MS * 0.75) {
+  if (!symSnap || getSymbolsBaseAgeMs() >= SYMBOLS_BASE_TTL_MS * 0.8) {
     try {
-      await refreshSymbols();
+      await refreshSymbols(false);
     } catch {
       /* non-fatal: routes stay resilient even if upstream is briefly busy */
     }
   }
 
   // 2. Staggered warm of hot coins + timeframes + default +24 ensemble forecast & backtest
+  const liveSnap = getCachedLiveTickerSnapshot();
   for (const target of WARM_TARGETS) {
     try {
       const existing = klineCache.get(target.symbol, target.interval, 1500, null);
@@ -51,8 +60,9 @@ async function runPrewarmCycle(): Promise<void> {
         candles = fetched.candles;
       }
       if (candles.length >= 30) {
+        const overlaid = applyLivePriceToCandles(candles, target.interval, liveSnap?.ticks.get(target.symbol) ?? null);
         const lrcLen = resolveLrcLength("auto", target.interval);
-        forecastCache.getOrCompute(target.symbol, target.interval, candles, 24, lrcLen);
+        forecastCache.getOrCompute(target.symbol, target.interval, overlaid, 24, lrcLen);
       }
     } catch {
       /* continue warming remaining targets */
@@ -61,7 +71,7 @@ async function runPrewarmCycle(): Promise<void> {
   }
 }
 
-/** Start gentle background cache warmer so concurrent visitors hit warm RAM instead of cold queries. */
+/** Start gentle background cache warmers so concurrent visitors hit warm RAM instead of cold queries. */
 export function startServerPrewarmer(): void {
   if (globalPrewarmStore.__jcPrewarmerStarted) return;
   globalPrewarmStore.__jcPrewarmerStarted = true;
@@ -75,8 +85,38 @@ export function startServerPrewarmer(): void {
     });
   };
 
-  const bootTimer = setTimeout(trigger, 1500);
+  let liveRunning = false;
+  const triggerLive = () => {
+    if (liveRunning) return;
+    liveRunning = true;
+    void refreshLiveTickers().finally(() => {
+      liveRunning = false;
+    });
+  };
+
+  let live24hRunning = false;
+  const triggerLive24h = () => {
+    if (live24hRunning) return;
+    live24hRunning = true;
+    void refreshLive24hStats().finally(() => {
+      live24hRunning = false;
+    });
+  };
+
+  const liveBootTimer = setTimeout(triggerLive, 300);
+  liveBootTimer.unref?.();
+
+  const live24hBootTimer = setTimeout(triggerLive24h, 500);
+  live24hBootTimer.unref?.();
+
+  const bootTimer = setTimeout(trigger, 1_500);
   bootTimer.unref?.();
+
+  const liveTimer = setInterval(triggerLive, LIVE_PREWARM_INTERVAL_MS);
+  liveTimer.unref?.();
+
+  const live24hTimer = setInterval(triggerLive24h, LIVE_24H_PREWARM_INTERVAL_MS);
+  live24hTimer.unref?.();
 
   const periodicTimer = setInterval(trigger, PREWARM_INTERVAL_MS);
   periodicTimer.unref?.();

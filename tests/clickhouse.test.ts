@@ -7,8 +7,10 @@ import {
   computeTickerAdvice,
   parseBeforeTs,
   parseClickHouseCandles,
+  parseClickHouseSymbolBases,
   parseClickHouseSymbols,
 } from "../src/lib/clickhouse.ts";
+import { normalizeMarketType, normalizeSymbol, type MarketType } from "../src/lib/indicators.ts";
 
 test("clickhouse: parseClickHouseCandles deduplicates, drops bad rows, and sorts ascending", () => {
   const rows = [
@@ -40,14 +42,18 @@ test("clickhouse: parseClickHouseSymbols computes 24h change and sorts by quoteV
   assert.ok(parsed[1].priceChangePercent < 0);
 });
 
-test("clickhouse: SQL builders use um_futures 15m source and parameterized placeholders", () => {
+test("clickhouse: SQL builders use um_futures 15m source, argMax by ingested_at, and parameterized placeholders", () => {
   const sql15m = buildOhlcvSql("altcoin", "15m");
   assert.ok(sql15m.includes("altcoin.ohlcv"));
   assert.ok(sql15m.includes("market = 'um_futures'"));
   assert.ok(sql15m.includes("{sym:String}") && sql15m.includes("{lim:UInt32}") && sql15m.includes("{days:UInt32}"));
+  assert.ok(sql15m.includes("argMax(close, ingested_at)"));
+  assert.ok(!sql15m.includes("any(close)") && !sql15m.includes("any(open)"));
 
   const sql1h = buildOhlcvSql("altcoin", "1h");
   assert.ok(sql1h.includes("toStartOfHour(open_time)"));
+  assert.ok(sql1h.includes("argMax(close, ingested_at)"));
+  assert.ok(!sql1h.includes("any(close)") && !sql1h.includes("any(open)"));
   const sql4h = buildOhlcvSql("altcoin", "4h");
   assert.ok(sql4h.includes("toStartOfInterval(open_time, INTERVAL 4 HOUR)"));
   const sql1d = buildOhlcvSql("altcoin", "1d");
@@ -55,6 +61,8 @@ test("clickhouse: SQL builders use um_futures 15m source and parameterized place
 
   const symSql = buildSymbols24hSql("altcoin");
   assert.ok(symSql.includes("altcoin.ohlcv") && symSql.includes("INTERVAL 24 HOUR"));
+  assert.ok(symSql.includes("argMax(close, ingested_at)") && symSql.includes("argMax(quote_volume, ingested_at)"));
+  assert.ok(!symSql.includes("any(close)") && !symSql.includes("any(open)"));
 
   assert.ok(calcLookbackDays("15m", 1500) >= 20);
   assert.ok(calcLookbackDays("1h", 1500) >= 69);
@@ -136,4 +144,59 @@ test("clickhouse: parseBeforeTs, cursor SQL modes, and enriched 9-col symbols", 
   assert.equal(full13.length, 1);
   assert.equal(full13[0].adviceCode, "strong_buy");
   assert.equal(full13[0].adviceLabel, "ซื้อแรง");
+
+  const bases = parseClickHouseSymbolBases([
+    ["SOLUSDT", "110", "103", "108", "106", "112", "98", "108", "98", "102", "50000000", "29000000", "120000"],
+  ]);
+  assert.equal(bases.length, 1);
+  assert.equal(bases[0].open24h, 103);
+  assert.equal(bases[0].open1h, 108);
+  assert.equal(bases[0].high24h, 112);
+  assert.equal(bases[0].low24h, 98);
+});
+
+test("clickhouse: 7-col takerBuyVolume candles, market allowlist, ALPHA symbols, and isSqueeze", () => {
+  const rows7 = [
+    ["1795989600", "100", "105", "99", "104", "500", "310.25"],
+    ["1795990500", "104", "106", "103", "105", "400", "0"],
+    ["1795991400", "105", "107", "104", "106", "300", "-5"], // negative tb_vol ignored safely
+  ];
+  assert.deepEqual(parseClickHouseCandles(rows7), [
+    { time: 1795989600, open: 100, high: 105, low: 99, close: 104, volume: 500, takerBuyVolume: 310.25 },
+    { time: 1795990500, open: 104, high: 106, low: 103, close: 105, volume: 400, takerBuyVolume: 0 },
+    { time: 1795991400, open: 105, high: 107, low: 104, close: 106, volume: 300 },
+  ]);
+
+  assert.equal(normalizeMarketType(undefined), "um_futures");
+  assert.equal(normalizeMarketType("SPOT"), "spot");
+  assert.equal(normalizeMarketType("alpha"), "alpha");
+  assert.equal(normalizeMarketType("options"), null);
+
+  const spot15m = buildOhlcvSql("altcoin", "15m", { market: "spot" });
+  assert.ok(spot15m.includes("market = 'spot'"));
+  assert.ok(spot15m.includes("taker_buy_base_volume") && spot15m.includes("tb_vol"));
+
+  const alpha1h = buildOhlcvSql("altcoin", "1h", { market: "alpha" });
+  assert.ok(alpha1h.includes("market = 'alpha'"));
+  assert.ok(alpha1h.includes("sum(tb15)") && alpha1h.includes("tb_vol"));
+
+  assert.throws(() => buildOhlcvSql("altcoin", "1h", { market: "options" as MarketType }));
+  assert.throws(() => buildSymbols24hSql("altcoin", "cm_futures" as MarketType));
+
+  const symAlpha = buildSymbols24hSql("altcoin", "alpha");
+  assert.ok(symAlpha.includes("market = 'alpha'"));
+
+  assert.equal(normalizeSymbol("alpha_162usdt"), "ALPHA_162USDT");
+  assert.equal(normalizeSymbol("_USDT"), null);
+
+  const parsedSyms = parseClickHouseSymbols([
+    ["ALPHA_162USDT", "1.02", "1.00", "1.01", "1.01", "1.03", "1.00", "1.02", "1.00", "1.01", "9000000", "5000000", "12000"],
+    ["BTCUSDT", "60000", "59000", "59500", "59200", "63000", "58000", "62000", "58000", "59500", "100000000", "52000000", "90000"],
+  ]);
+  assert.equal(parsedSyms.length, 2);
+  const btc = parsedSyms.find((s) => s.symbol === "BTCUSDT")!;
+  const alpha = parsedSyms.find((s) => s.symbol === "ALPHA_162USDT")!;
+  assert.equal(alpha.coin, "ALPHA_162");
+  assert.equal(alpha.isSqueeze, true); // (1.03 - 1.00) / 1.00 * 100 = 3.0% <= 3.8%
+  assert.equal(btc.isSqueeze, false); // (63000 - 58000) / 58000 * 100 = 8.62% > 3.8%
 });

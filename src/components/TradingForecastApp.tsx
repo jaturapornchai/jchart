@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
   CandlestickSeries,
   ColorType,
@@ -55,9 +55,50 @@ import {
 } from "@/lib/indicators";
 import { ForecastBody, MarketScannerBody, type SymbolTickerItem } from "./ForecastPanel";
 import { DockPanelFrame } from "./DockPanelFrame";
-import { AnimatedPrice, BrandEmblem, LiveTelemetry, RadarSweep, type MotionTone } from "./MotionWidgets";
+import { AnimatedPrice, BrandEmblem, LiveTelemetry, RadarSweep, SplitFlap, type MotionTone } from "./MotionWidgets";
 import { ThemeToggle } from "./ThemeToggle";
+import {
+  CandleCloseCountdown,
+  DerivativesStrip,
+  FundingCountdownChip,
+  MarketRegimeStrip,
+  type MarketRegimeData,
+  type SymbolDerivativesData,
+} from "./CryptoTopWidgets";
+import { RiskPlannerPopover, type RiskPlanState } from "./RiskPlannerPopover";
+import { AlertsDrawer, type NewPriceAlertInput } from "./AlertsDrawer";
 import { PERF_PROFILES, startAdaptivePerfMonitor, type PerfTier } from "@/lib/perfTier";
+import { applyLivePriceToCandles, patchClientSymbolsWithLivePrices } from "@/lib/liveTickerOverlay";
+import {
+  calcCvdSeries,
+  calcRiskPlan,
+  type CvdDivergence,
+  type CvdPoint,
+} from "@/lib/cryptoIndicators";
+import { VpvrPrimitive } from "@/lib/vpvrPrimitive";
+import { RiskPlannerPrimitive, type RiskHandleKind } from "@/lib/riskPlannerPrimitive";
+import {
+  addPriceAlert,
+  clearTriggeredAlerts,
+  evaluateAlerts,
+  loadPriceAlerts,
+  playAlertChime,
+  removePriceAlert,
+  requestAlertNotificationPermission,
+  savePriceAlerts,
+  sendAlertNotification,
+  type PriceAlert,
+} from "@/lib/priceAlerts";
+import {
+  buildFiboSet,
+  detectAutoFiboAnchor,
+  FIBO_LOOKBACK_OPTIONS,
+  resolveFiboLookback,
+  summarizeFiboZone,
+  type FiboLookbackSetting,
+  type FiboSet,
+} from "@/lib/fibonacci";
+import { FiboOverlayPrimitive } from "@/lib/fiboOverlayPrimitive";
 import {
   clampDockSize,
   clearWorkspaceState,
@@ -82,19 +123,33 @@ import {
   type QuickCoinMode,
   type RecentCoinEntry,
   type SavedChartView,
+  type SavedFiboAnchor,
   type ScannerFilter,
   type ScannerSortKey,
   type SideGroupMode,
   type SortDir,
+  type WorkspaceMarket,
 } from "@/lib/workspaceState";
 
 const TF_LABELS: Record<KlineInterval, string> = { "15m": "15m", "1h": "1H", "4h": "4H", "1d": "1D" };
-const REFRESH_MS = 10_000;
-const SYMBOLS_REFRESH_MS = 15_000;
-const SYMBOLS_CACHE_KEY = "jc_symbols_cache_v2";
+const MARKET_LABELS: Record<WorkspaceMarket, string> = { um_futures: "Futures", spot: "Spot", alpha: "Alpha" };
+const MARKET_OPTIONS: readonly WorkspaceMarket[] = ["um_futures", "spot", "alpha"];
+const LIVE_PRICE_POLL_MS = 3_000;
+const REFRESH_MS = 15_000;
+const SYMBOLS_REFRESH_MS = 20_000;
+const REGIME_REFRESH_MS = 60_000;
+const DERIVATIVES_REFRESH_MS = 25_000;
+const DERIVATIVES_CACHE_TTL_MS = 20_000;
+const SYMBOLS_CACHE_KEY_PREFIX = "jc_symbols_cache_v2";
+const symbolsCacheKey = (m: WorkspaceMarket) => `${SYMBOLS_CACHE_KEY_PREFIX}_${m}`;
 const SYMBOLS_CLIENT_MAX_AGE_MS = 1_800_000;
 const SYMBOLS_CLIENT_MIN_GAP_MS = 5_000;
-const SCANNER_COL_STORAGE_KEY = "jc_col_pct_v1_market_scanner_8col";
+const SCANNER_COL_STORAGE_KEY = "jc_col_pct_v1_market_scanner_9col";
+const LEGACY_SCANNER_COL_STORAGE_KEY = "jc_col_pct_v1_market_scanner_8col";
+const LAYOUT_CACHE_REV_KEY = "jc_layout_rev";
+const CURRENT_LAYOUT_CACHE_REV = "2026-12-01-pro2";
+const VISITOR_STORAGE_KEY = "jc_vid_v1";
+const VISITOR_POLL_MS = 60_000;
 const MAX_CLIENT_KLINE_CACHE = 32;
 const CLIENT_KLINE_FRESH_MS: Record<KlineInterval, number> = {
   "15m": 8_000,
@@ -158,6 +213,16 @@ interface Palette {
   fcHolt: string;
   fcAnalog: string;
   fcRegime: string;
+  fiboAnchor: string;
+  fiboEdge: string;
+  fiboRetrace: string;
+  fiboMid: string;
+  fiboGold: string;
+  fiboExt: string;
+  cvdLine: string;
+  cvdUp: string;
+  cvdDown: string;
+  cvdZero: string;
   watermark: string;
 }
 
@@ -197,6 +262,16 @@ const PALETTE: Record<ThemeMode, Palette> = {
     fcHolt: "#c084fc",
     fcAnalog: "#3ddc8c",
     fcRegime: "#fb923c",
+    fiboAnchor: "rgba(247, 198, 49, 0.70)",
+    fiboEdge: "rgba(148, 163, 184, 0.62)",
+    fiboRetrace: "rgba(56, 189, 248, 0.65)",
+    fiboMid: "rgba(167, 139, 250, 0.72)",
+    fiboGold: "#f7c631",
+    fiboExt: "rgba(45, 212, 191, 0.68)",
+    cvdLine: "#38bdf8",
+    cvdUp: "rgba(38, 214, 135, 0.56)",
+    cvdDown: "rgba(242, 85, 107, 0.56)",
+    cvdZero: "rgba(148, 163, 184, 0.32)",
     watermark: "rgba(247, 198, 49, 0.06)",
   },
   light: {
@@ -234,6 +309,16 @@ const PALETTE: Record<ThemeMode, Palette> = {
     fcHolt: "#7c3aed",
     fcAnalog: "#07854c",
     fcRegime: "#c2410c",
+    fiboAnchor: "rgba(0, 71, 171, 0.65)",
+    fiboEdge: "rgba(71, 85, 105, 0.58)",
+    fiboRetrace: "rgba(2, 132, 199, 0.62)",
+    fiboMid: "rgba(109, 40, 217, 0.68)",
+    fiboGold: "#0047ab",
+    fiboExt: "rgba(13, 148, 136, 0.65)",
+    cvdLine: "#0047ab",
+    cvdUp: "rgba(7, 133, 76, 0.50)",
+    cvdDown: "rgba(207, 38, 59, 0.50)",
+    cvdZero: "rgba(71, 85, 105, 0.28)",
     watermark: "rgba(0, 71, 171, 0.055)",
   },
 };
@@ -290,8 +375,47 @@ interface ComputedData {
   rsi14: { time: UTCTimestamp; value: number }[];
   divs: RsiDivergence[];
   divByEndTime: Map<number, RsiDivergence>;
+  cvdPoints: CvdPoint[];
+  cvdDivs: CvdDivergence[];
   byTime: Map<number, HudBar>;
   latest: HudBar | null;
+}
+
+function seedDefaultRiskPlan(
+  candles: readonly Candle[],
+  precision: number,
+  side: "long" | "short" = "long",
+): RiskPlanState | null {
+  if (!candles || candles.length === 0) return null;
+  const entry = candles[candles.length - 1].close;
+  if (!Number.isFinite(entry) || entry <= 0) return null;
+  const slice = candles.slice(-15);
+  let trSum = 0;
+  let trCount = 0;
+  for (let i = 1; i < slice.length; i++) {
+    const cur = slice[i];
+    const prev = slice[i - 1];
+    const tr = Math.max(cur.high - cur.low, Math.abs(cur.high - prev.close), Math.abs(cur.low - prev.close));
+    if (Number.isFinite(tr) && tr > 0) {
+      trSum += tr;
+      trCount += 1;
+    }
+  }
+  const atr = trCount > 0 ? trSum / trCount : 0;
+  const rawRisk = atr > 0 ? atr * 1.5 : entry * 0.02;
+  const riskDist = Math.max(entry * 0.004, Math.min(entry * 0.08, rawRisk));
+  const dp = Math.min(8, Math.max(0, precision + 1));
+  const roundPx = (v: number) => Number(v.toFixed(dp));
+  const stopLoss = roundPx(side === "long" ? Math.max(entry * 0.0001, entry - riskDist) : entry + riskDist);
+  const takeProfit = roundPx(side === "long" ? entry + riskDist * 2 : Math.max(entry * 0.0001, entry - riskDist * 2));
+  return {
+    side,
+    entry: roundPx(entry),
+    stopLoss,
+    takeProfit,
+    leverage: 10,
+    marginUsd: 100,
+  };
 }
 
 function buildComputed(candles: Candle[], lrcLength = 150): ComputedData {
@@ -312,6 +436,7 @@ function buildComputed(candles: Candle[], lrcLength = 150): ComputedData {
   const divs = detectRsiDivergences(candles, r14, { includeHidden: false });
   const divByEndTime = new Map<number, RsiDivergence>();
   for (const d of divs) divByEndTime.set(d.endTime, d);
+  const cvdRes = calcCvdSeries(candles);
 
   const ema9: { time: UTCTimestamp; value: number }[] = [];
   const ema21: { time: UTCTimestamp; value: number }[] = [];
@@ -398,6 +523,8 @@ function buildComputed(candles: Candle[], lrcLength = 150): ComputedData {
     rsi14,
     divs,
     divByEndTime,
+    cvdPoints: cvdRes.points,
+    cvdDivs: cvdRes.divergences,
     byTime,
     latest,
   };
@@ -476,10 +603,19 @@ interface ChartRefs {
   fcAnalog: ISeriesApi<"Line">;
   fcRegime: ISeriesApi<"Line">;
   fcLines: IPriceLine[];
+  fiboAnchorSeries: ISeriesApi<"Line">;
+  fiboLines: IPriceLine[];
+  fiboOverlay: FiboOverlayPrimitive;
+  vpvrPrimitive: VpvrPrimitive;
+  riskPrimitive: RiskPlannerPrimitive;
   rsi: ISeriesApi<"Line"> | null;
   rsiIsOverlay: boolean;
   rsiMarkers: ISeriesMarkersPluginApi<Time> | null;
   rsiLines: IPriceLine[];
+  cvdHist: ISeriesApi<"Histogram"> | null;
+  cvdLine: ISeriesApi<"Line"> | null;
+  cvdMarkers: ISeriesMarkersPluginApi<Time> | null;
+  cvdZeroLine: IPriceLine | null;
   divPriceSeries: ISeriesApi<"Line">[];
   divRsiSeries: ISeriesApi<"Line">[];
   watermark: ITextWatermarkPluginApi<Time>;
@@ -492,6 +628,8 @@ interface ClientKlineEntry {
 }
 
 interface ChartHudProps {
+  /** split-flap reset context: switching coins lands every digit calmly instead of faking a flip */
+  symbol: string;
   latest: HudBar | null;
   latestDiv: RsiDivergence | null;
   latestBo: BreakoutSignal | null;
@@ -503,10 +641,13 @@ interface ChartHudProps {
   showRsi: boolean;
   showRsiDiv: boolean;
   showBreakout: boolean;
+  showFibo: boolean;
+  activeFibo: FiboSet | null;
   hudUpdaterRef: RefObject<((bar: HudBar | null, fc: ForecastPoint | null) => void) | null>;
 }
 
 const ChartHud = memo(function ChartHud({
+  symbol,
   latest,
   latestDiv,
   latestBo,
@@ -518,6 +659,8 @@ const ChartHud = memo(function ChartHud({
   showRsi,
   showRsiDiv,
   showBreakout,
+  showFibo,
+  activeFibo,
   hudUpdaterRef,
 }: ChartHudProps) {
   const [hoverBar, setHoverBar] = useState<HudBar | null>(null);
@@ -572,6 +715,8 @@ const ChartHud = memo(function ChartHud({
 
   if (!activeBar) return null;
 
+  const fiboSummary = showFibo ? summarizeFiboZone(activeFibo, activeBar.close) : null;
+
   return (
     <div className="chart-hud" aria-live="off">
       <div className="hud-row">
@@ -588,6 +733,7 @@ const ChartHud = memo(function ChartHud({
               className={`mono ${activeBar.pct >= 0 ? "pos" : "neg"}`}
               flashClassName="is-small"
               duration={300}
+              resetKey={symbol}
             />
           ) : (
             <b className={`mono ${activeBar.pct >= 0 ? "pos" : "neg"}`}>
@@ -602,6 +748,7 @@ const ChartHud = memo(function ChartHud({
             className={`mono ${activeBar.pct >= 0 ? "pos" : "neg"}`}
             flashClassName="is-small"
             duration={300}
+            resetKey={symbol}
           />
         ) : (
           <span className={`mono ${activeBar.pct >= 0 ? "pos" : "neg"}`}>{pctStr}</span>
@@ -646,6 +793,18 @@ const ChartHud = memo(function ChartHud({
             {activeBo.kind === "breakout" ? "▲" : "▼"} ล่าสุด: {activeBo.labelTh} (วอลุ่ม {activeBo.volRatio.toFixed(1)} เท่า)
           </span>
         )}
+        {showFibo && fiboSummary && (
+          <span
+            className="hud-fibo"
+            title={`Fibonacci ${activeFibo?.anchor.mode === "manual" ? "วาดเอง" : "อัตโนมัติ"} · กดปุ่ม Fibo เพื่อปรับตั้งค่า`}
+          >
+            Fibo ({activeFibo?.anchor.mode === "manual" ? "วาดเอง" : activeFibo?.direction === "up" ? "ขาขึ้น" : "ขาลง"})
+            {fiboSummary.goldenPrice !== null && (
+              <> 61.8% <b>{formatChartPrice(fiboSummary.goldenPrice, precision)}</b></>
+            )}
+            {" · "}ใกล้ <b>{fiboSummary.nearest.label}</b> ({fiboSummary.distPct >= 0 ? "+" : ""}{fiboSummary.distPct.toFixed(1)}%)
+          </span>
+        )}
       </div>
     </div>
   );
@@ -654,6 +813,7 @@ const ChartHud = memo(function ChartHud({
 export function TradingForecastApp() {
   const initialDefaults = useMemo(() => createDefaultWorkspaceState(), []);
   const [hydrated, setHydrated] = useState(false);
+  const [market, setMarket] = useState<WorkspaceMarket>(initialDefaults.market);
   const [symbol, setSymbol] = useState(initialDefaults.symbol);
   const [interval, setIntervalTf] = useState<KlineInterval>(initialDefaults.interval);
   const [horizon, setHorizon] = useState<ForecastHorizon>(initialDefaults.horizon);
@@ -670,6 +830,19 @@ export function TradingForecastApp() {
   const [showEma2050, setShowEma2050] = useState(initialDefaults.showEma2050);
   const [showRsi, setShowRsi] = useState(initialDefaults.showRsi);
   const [showRsiDiv, setShowRsiDiv] = useState(initialDefaults.showRsiDiv);
+  const [showCvd, setShowCvd] = useState(initialDefaults.showCvd);
+  const [showVpvr, setShowVpvr] = useState(initialDefaults.showVpvr);
+  const [showRiskPlan, setShowRiskPlan] = useState(initialDefaults.showRiskPlan);
+  const [riskPopoverOpen, setRiskPopoverOpen] = useState(false);
+  const [riskPlans, setRiskPlans] = useState<Record<string, RiskPlanState>>({});
+  const [showFibo, setShowFibo] = useState(initialDefaults.showFibo);
+  const [fiboLookback, setFiboLookback] = useState<FiboLookbackSetting>(initialDefaults.fiboLookback);
+  const [showFiboExt, setShowFiboExt] = useState(initialDefaults.showFiboExt);
+  const [showFiboBg, setShowFiboBg] = useState(initialDefaults.showFiboBg);
+  const [manualFibos, setManualFibos] = useState<Record<string, SavedFiboAnchor>>(initialDefaults.manualFibos);
+  const [fiboDrawMode, setFiboDrawMode] = useState<"idle" | "pickA" | "pickB">("idle");
+  const [fiboDraftA, setFiboDraftA] = useState<{ time: number; price: number } | null>(null);
+  const [activeFibo, setActiveFibo] = useState<FiboSet | null>(null);
   const [volumeMerged, setVolumeMerged] = useState(initialDefaults.volumeMerged);
   const [rsiMerged, setRsiMerged] = useState(initialDefaults.rsiMerged);
   const [paneOrder, setPaneOrder] = useState<ChartPaneId[]>(initialDefaults.paneOrder);
@@ -693,17 +866,37 @@ export function TradingForecastApp() {
 
   const [symbols, setSymbols] = useState<SymbolTickerItem[]>([]);
   const [symbolsLoading, setSymbolsLoading] = useState(true);
+  const symbolsRef = useRef<SymbolTickerItem[]>([]);
+  symbolsRef.current = symbols;
   const symbolsCountRef = useRef(0);
   symbolsCountRef.current = symbols.length;
-  const symbolsEtagRef = useRef<string | null>(null);
-  const symbolsFetchedAtRef = useRef<number>(0);
+  const symbolsEtagMapRef = useRef<Map<WorkspaceMarket, string | null>>(new Map());
+  const symbolsFetchedAtMapRef = useRef<Map<WorkspaceMarket, number>>(new Map());
+  const symbolsMemoryCacheRef = useRef<Map<WorkspaceMarket, SymbolTickerItem[]>>(new Map());
+  const livePriceEtagRef = useRef<string | null>(null);
+  const livePriceInflightRef = useRef(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerQuery, setPickerQuery] = useState("");
   const [cacheTag, setCacheTag] = useState<string>("CACHE");
   const [lastSyncLabel, setLastSyncLabel] = useState<string | null>(null);
+  const [todayVisitors, setTodayVisitors] = useState<number | null>(null);
   const [perfTier, setPerfTier] = useState<PerfTier>("balanced");
   const [liveFps, setLiveFps] = useState<number | null>(null);
   const perfTierRef = useRef<PerfTier>("balanced");
+
+  const [regime, setRegime] = useState<MarketRegimeData | null>(null);
+  const regimeFetchedAtRef = useRef<number>(0);
+  const [derivativesData, setDerivativesData] = useState<SymbolDerivativesData | null>(null);
+  const [derivativesLoading, setDerivativesLoading] = useState(false);
+  const derivCacheRef = useRef<Map<string, { data: SymbolDerivativesData; fetchedAt: number }>>(new Map());
+
+  const [alerts, setAlerts] = useState<PriceAlert[]>([]);
+  const alertsRef = useRef<PriceAlert[]>([]);
+  alertsRef.current = alerts;
+  const [alertsOpen, setAlertsOpen] = useState(false);
+  const [alertToast, setAlertToast] = useState<string | null>(null);
+  const alertsWrapRef = useRef<HTMLDivElement>(null);
+  const alertToastTimerRef = useRef<number | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -712,6 +905,7 @@ export function TradingForecastApp() {
   const [latest, setLatest] = useState<HudBar | null>(null);
   const [precision, setPrecision] = useState(2);
   const [divCount, setDivCount] = useState(0);
+  const [cvdDivCount, setCvdDivCount] = useState(0);
   const [boCount, setBoCount] = useState(0);
   const [latestDiv, setLatestDiv] = useState<RsiDivergence | null>(null);
   const [latestBo, setLatestBo] = useState<BreakoutSignal | null>(null);
@@ -748,10 +942,14 @@ export function TradingForecastApp() {
   const viewSaveTimerRef = useRef<number | null>(null);
   const nextZRef = useRef(45);
 
+  const marketRef = useRef<WorkspaceMarket>(market);
+  marketRef.current = market;
   const symbolRef = useRef(symbol);
   symbolRef.current = symbol;
   const intervalRef = useRef(interval);
   intervalRef.current = interval;
+  const precisionRef = useRef(precision);
+  precisionRef.current = precision;
   const themeRef = useRef<ThemeMode>(theme);
   themeRef.current = theme;
   const horizonRef = useRef<ForecastHorizon>(horizon);
@@ -772,6 +970,27 @@ export function TradingForecastApp() {
   showRsiRef.current = showRsi;
   const showRsiDivRef = useRef(showRsiDiv);
   showRsiDivRef.current = showRsiDiv;
+  const showCvdRef = useRef(showCvd);
+  showCvdRef.current = showCvd;
+  const showVpvrRef = useRef(showVpvr);
+  showVpvrRef.current = showVpvr;
+  const showRiskPlanRef = useRef(showRiskPlan);
+  showRiskPlanRef.current = showRiskPlan;
+  const draggingRiskHandleRef = useRef<RiskHandleKind | null>(null);
+  const showFiboRef = useRef(showFibo);
+  showFiboRef.current = showFibo;
+  const fiboLookbackRef = useRef(fiboLookback);
+  fiboLookbackRef.current = fiboLookback;
+  const showFiboExtRef = useRef(showFiboExt);
+  showFiboExtRef.current = showFiboExt;
+  const showFiboBgRef = useRef(showFiboBg);
+  showFiboBgRef.current = showFiboBg;
+  const manualFibosRef = useRef(manualFibos);
+  manualFibosRef.current = manualFibos;
+  const fiboDrawModeRef = useRef(fiboDrawMode);
+  fiboDrawModeRef.current = fiboDrawMode;
+  const fiboDraftARef = useRef(fiboDraftA);
+  fiboDraftARef.current = fiboDraftA;
   const volumeMergedRef = useRef(volumeMerged);
   volumeMergedRef.current = volumeMerged;
   const rsiMergedRef = useRef(rsiMerged);
@@ -784,7 +1003,19 @@ export function TradingForecastApp() {
   const coin = coinFromSymbol(symbol);
   const isCurrentFav = useMemo(() => favorites.some((f) => f.toUpperCase() === symbol.toUpperCase()), [favorites, symbol]);
 
+  const activeRiskPlan = useMemo(
+    () => (showRiskPlan ? (riskPlans[symbol] ?? null) : null),
+    [showRiskPlan, riskPlans, symbol],
+  );
+  const activeRiskPlanRef = useRef<RiskPlanState | null>(null);
+  activeRiskPlanRef.current = activeRiskPlan;
+  const riskMetrics = useMemo(
+    () => (activeRiskPlan ? calcRiskPlan(activeRiskPlan) : null),
+    [activeRiskPlan],
+  );
+
   const applySavedWorkspace = useCallback((saved: ReturnType<typeof loadWorkspaceState>) => {
+    setMarket(saved.market);
     setSymbol(saved.symbol);
     setIntervalTf(saved.interval);
     setHorizon(saved.horizon);
@@ -798,6 +1029,14 @@ export function TradingForecastApp() {
     setShowEma2050(saved.showEma2050);
     setShowRsi(saved.showRsi);
     setShowRsiDiv(saved.showRsiDiv);
+    setShowCvd(saved.showCvd);
+    setShowVpvr(saved.showVpvr);
+    setShowRiskPlan(saved.showRiskPlan);
+    setShowFibo(saved.showFibo);
+    setFiboLookback(saved.fiboLookback);
+    setShowFiboExt(saved.showFiboExt);
+    setShowFiboBg(saved.showFiboBg);
+    setManualFibos(saved.manualFibos);
     setVolumeMerged(saved.volumeMerged);
     setRsiMerged(saved.rsiMerged);
     setPaneOrder(saved.paneOrder);
@@ -819,6 +1058,21 @@ export function TradingForecastApp() {
 
   // Hydrate full persisted workspace once on mount + sync across tabs
   useEffect(() => {
+    try {
+      window.localStorage.removeItem(LEGACY_SCANNER_COL_STORAGE_KEY);
+      window.localStorage.removeItem(SYMBOLS_CACHE_KEY_PREFIX);
+      if (window.localStorage.getItem(LAYOUT_CACHE_REV_KEY) !== CURRENT_LAYOUT_CACHE_REV) {
+        window.localStorage.removeItem(SCANNER_COL_STORAGE_KEY);
+        window.localStorage.removeItem("jc_risk_pop_pos_v1");
+        for (const m of MARKET_OPTIONS) {
+          window.localStorage.removeItem(symbolsCacheKey(m));
+          window.sessionStorage.removeItem(symbolsCacheKey(m));
+        }
+        window.localStorage.setItem(LAYOUT_CACHE_REV_KEY, CURRENT_LAYOUT_CACHE_REV);
+      }
+    } catch {
+      /* private mode / quota */
+    }
     const saved = loadWorkspaceState();
     applySavedWorkspace(saved);
     if (saved.updatedAt > 0) {
@@ -840,6 +1094,7 @@ export function TradingForecastApp() {
     if (!hydrated) return;
     saveWorkspaceState({
       version: 1,
+      market,
       symbol,
       interval,
       horizon,
@@ -853,6 +1108,14 @@ export function TradingForecastApp() {
       showEma2050,
       showRsi,
       showRsiDiv,
+      showCvd,
+      showVpvr,
+      showRiskPlan,
+      showFibo,
+      fiboLookback,
+      showFiboExt,
+      showFiboBg,
+      manualFibos,
       volumeMerged,
       rsiMerged,
       paneOrder,
@@ -873,6 +1136,7 @@ export function TradingForecastApp() {
     });
   }, [
     hydrated,
+    market,
     symbol,
     interval,
     horizon,
@@ -886,6 +1150,14 @@ export function TradingForecastApp() {
     showEma2050,
     showRsi,
     showRsiDiv,
+    showCvd,
+    showVpvr,
+    showRiskPlan,
+    showFibo,
+    fiboLookback,
+    showFiboExt,
+    showFiboBg,
+    manualFibos,
     volumeMerged,
     rsiMerged,
     paneOrder,
@@ -920,38 +1192,46 @@ export function TradingForecastApp() {
     });
   }, []);
 
-  // Fetch symbol directory with instant localStorage SWR + ETag 304 + min-gap throttle
-  const fetchSymbols = useCallback(async (forceFresh = false) => {
+  // Fetch symbol directory per market with instant localStorage SWR + ETag 304 + min-gap throttle
+  const fetchSymbols = useCallback(async (forceFresh = false, targetMarket: WorkspaceMarket = marketRef.current) => {
     const now = Date.now();
+    const lastFetched = symbolsFetchedAtMapRef.current.get(targetMarket) ?? 0;
+    const memCached = symbolsMemoryCacheRef.current.get(targetMarket);
     if (
       !forceFresh
-      && symbolsCountRef.current > 0
-      && symbolsFetchedAtRef.current > 0
-      && now - symbolsFetchedAtRef.current < SYMBOLS_CLIENT_MIN_GAP_MS
+      && memCached
+      && memCached.length > 0
+      && lastFetched > 0
+      && now - lastFetched < SYMBOLS_CLIENT_MIN_GAP_MS
     ) {
       return;
     }
     try {
-      const url = forceFresh ? "/api/symbols?fresh=1" : "/api/symbols";
+      const url = `/api/symbols?market=${targetMarket}${forceFresh ? "&fresh=1" : ""}`;
       const headers: Record<string, string> = {};
-      if (!forceFresh && symbolsEtagRef.current) {
-        headers["If-None-Match"] = symbolsEtagRef.current;
+      const curEtag = symbolsEtagMapRef.current.get(targetMarket);
+      if (!forceFresh && curEtag) {
+        headers["If-None-Match"] = curEtag;
       }
       const res = await fetch(url, {
         cache: forceFresh ? "no-store" : "default",
         headers,
       });
       if (res.status === 304) {
-        symbolsFetchedAtRef.current = Date.now();
-        setLastSyncLabel(formatBkkHms(symbolsFetchedAtRef.current));
+        const syncedAt = Date.now();
+        symbolsFetchedAtMapRef.current.set(targetMarket, syncedAt);
+        if (marketRef.current === targetMarket) {
+          setLastSyncLabel(formatBkkHms(syncedAt));
+        }
         try {
-          const raw = window.localStorage.getItem(SYMBOLS_CACHE_KEY);
+          const cacheKey = symbolsCacheKey(targetMarket);
+          const raw = window.localStorage.getItem(cacheKey);
           if (raw) {
             const cur = JSON.parse(raw) as { symbols?: SymbolTickerItem[]; etag?: string | null };
             if (Array.isArray(cur.symbols)) {
               window.localStorage.setItem(
-                SYMBOLS_CACHE_KEY,
-                JSON.stringify({ updatedAt: symbolsFetchedAtRef.current, etag: symbolsEtagRef.current, symbols: cur.symbols }),
+                cacheKey,
+                JSON.stringify({ updatedAt: syncedAt, etag: curEtag ?? null, symbols: cur.symbols }),
               );
             }
           }
@@ -965,54 +1245,105 @@ export function TradingForecastApp() {
       if (Array.isArray(json.symbols)) {
         const etag = res.headers.get("ETag");
         const storedAt = Date.now();
-        symbolsEtagRef.current = etag;
-        symbolsFetchedAtRef.current = storedAt;
-        setLastSyncLabel(formatBkkHms(storedAt));
-        setSymbols(json.symbols);
-        const payload = JSON.stringify({ updatedAt: storedAt, etag, symbols: json.symbols });
-        try {
-          window.localStorage.setItem(SYMBOLS_CACHE_KEY, payload);
-        } catch {
-          try {
-            window.sessionStorage.setItem(SYMBOLS_CACHE_KEY, payload);
-          } catch {
-            /* ignore storage quota errors */
+        symbolsEtagMapRef.current.set(targetMarket, etag);
+        symbolsFetchedAtMapRef.current.set(targetMarket, storedAt);
+        symbolsMemoryCacheRef.current.set(targetMarket, json.symbols);
+        if (marketRef.current === targetMarket) {
+          setLastSyncLabel(formatBkkHms(storedAt));
+          setSymbols(json.symbols);
+          if (json.symbols.length > 0 && !json.symbols.some((s) => s.symbol === symbolRef.current)) {
+            const preferred = json.symbols.find((s) => s.symbol === "BTCUSDT") ?? json.symbols[0];
+            if (preferred) {
+              savedChartViewRef.current = null;
+              setSymbol(preferred.symbol);
+            }
           }
+        }
+        const persistCache = () => {
+          const cacheKey = symbolsCacheKey(targetMarket);
+          const payload = JSON.stringify({ updatedAt: storedAt, etag, symbols: json.symbols });
+          try {
+            window.localStorage.setItem(cacheKey, payload);
+          } catch {
+            try {
+              window.sessionStorage.setItem(cacheKey, payload);
+            } catch {
+              /* ignore storage quota errors */
+            }
+          }
+        };
+        if (typeof window.requestIdleCallback === "function") {
+          window.requestIdleCallback(persistCache, { timeout: 1_500 });
+        } else {
+          window.setTimeout(persistCache, 0);
         }
       }
     } catch {
       /* non-blocking */
     } finally {
-      setSymbolsLoading(false);
+      if (marketRef.current === targetMarket) {
+        setSymbolsLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
+    if (!hydrated) return;
     let cachedAge = Infinity;
-    try {
-      const raw = window.localStorage.getItem(SYMBOLS_CACHE_KEY) ?? window.sessionStorage.getItem(SYMBOLS_CACHE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as { updatedAt?: number; etag?: string | null; symbols?: SymbolTickerItem[] };
-        const age = Date.now() - (parsed.updatedAt ?? 0);
-        if (Array.isArray(parsed.symbols) && parsed.symbols.length > 0 && age >= 0 && age < SYMBOLS_CLIENT_MAX_AGE_MS) {
-          cachedAge = age;
-          symbolsEtagRef.current = typeof parsed.etag === "string" ? parsed.etag : null;
-          symbolsFetchedAtRef.current = parsed.updatedAt ?? 0;
-          setSymbols(parsed.symbols);
-          setSymbolsLoading(false);
+    const memList = symbolsMemoryCacheRef.current.get(market);
+    if (memList && memList.length > 0) {
+      cachedAge = Math.max(0, Date.now() - (symbolsFetchedAtMapRef.current.get(market) ?? 0));
+      setSymbols(memList);
+      setSymbolsLoading(false);
+      if (!memList.some((s) => s.symbol === symbolRef.current)) {
+        const preferred = memList.find((s) => s.symbol === "BTCUSDT") ?? memList[0];
+        if (preferred) {
+          savedChartViewRef.current = null;
+          setSymbol(preferred.symbol);
         }
       }
-    } catch {
-      /* ignore */
+    } else {
+      let hydratedFromDisk = false;
+      try {
+        const cacheKey = symbolsCacheKey(market);
+        const raw = window.localStorage.getItem(cacheKey) ?? window.sessionStorage.getItem(cacheKey);
+        if (raw) {
+          const parsed = JSON.parse(raw) as { updatedAt?: number; etag?: string | null; symbols?: SymbolTickerItem[] };
+          const age = Date.now() - (parsed.updatedAt ?? 0);
+          if (Array.isArray(parsed.symbols) && parsed.symbols.length > 0 && age >= 0 && age < SYMBOLS_CLIENT_MAX_AGE_MS) {
+            cachedAge = age;
+            hydratedFromDisk = true;
+            symbolsEtagMapRef.current.set(market, typeof parsed.etag === "string" ? parsed.etag : null);
+            symbolsFetchedAtMapRef.current.set(market, parsed.updatedAt ?? 0);
+            symbolsMemoryCacheRef.current.set(market, parsed.symbols);
+            setSymbols(parsed.symbols);
+            setSymbolsLoading(false);
+            if (!parsed.symbols.some((s) => s.symbol === symbolRef.current)) {
+              const preferred = parsed.symbols.find((s) => s.symbol === "BTCUSDT") ?? parsed.symbols[0];
+              if (preferred) {
+                savedChartViewRef.current = null;
+                setSymbol(preferred.symbol);
+              }
+            }
+          }
+        }
+      } catch {
+        /* ignore */
+      }
+      if (!hydratedFromDisk) {
+        setSymbols([]);
+        setSymbolsLoading(true);
+      }
     }
+
     if (cachedAge >= SYMBOLS_CLIENT_MIN_GAP_MS) {
-      void fetchSymbols(false);
+      void fetchSymbols(false, market);
     }
     const id = window.setInterval(() => {
-      if (document.visibilityState === "visible") void fetchSymbols(false);
+      if (document.visibilityState === "visible") void fetchSymbols(false, market);
     }, SYMBOLS_REFRESH_MS);
     const onWake = () => {
-      if (document.visibilityState === "visible") void fetchSymbols(false);
+      if (document.visibilityState === "visible") void fetchSymbols(false, market);
     };
     window.addEventListener("focus", onWake);
     document.addEventListener("visibilitychange", onWake);
@@ -1021,19 +1352,168 @@ export function TradingForecastApp() {
       window.removeEventListener("focus", onWake);
       document.removeEventListener("visibilitychange", onWake);
     };
-  }, [fetchSymbols]);
+  }, [hydrated, market, fetchSymbols]);
 
-  // Close symbol picker popover when clicking outside
+  // Fetch Market Regime on load + every 60s
   useEffect(() => {
-    if (!pickerOpen) return;
+    if (!hydrated) return;
+    let ac: AbortController | null = null;
+    const loadRegime = async () => {
+      ac?.abort();
+      const ctrl = new AbortController();
+      ac = ctrl;
+      try {
+        const res = await fetch("/api/regime", { cache: "no-store", signal: ctrl.signal });
+        if (!res.ok || ctrl.signal.aborted) return;
+        const json = (await res.json()) as MarketRegimeData;
+        if (ctrl.signal.aborted) return;
+        if (json && typeof json.regimeCode === "string") {
+          regimeFetchedAtRef.current = Date.now();
+          setRegime(json);
+        }
+      } catch {
+        /* non-blocking */
+      }
+    };
+    void loadRegime();
+    const id = window.setInterval(() => {
+      if (document.visibilityState === "visible") void loadRegime();
+    }, REGIME_REFRESH_MS);
+    const onWake = () => {
+      if (document.visibilityState === "visible" && Date.now() - regimeFetchedAtRef.current >= 45_000) {
+        void loadRegime();
+      }
+    };
+    window.addEventListener("focus", onWake);
+    document.addEventListener("visibilitychange", onWake);
+    return () => {
+      ac?.abort();
+      window.clearInterval(id);
+      window.removeEventListener("focus", onWake);
+      document.removeEventListener("visibilitychange", onWake);
+    };
+  }, [hydrated]);
+
+  // Fetch per-symbol Derivatives telemetry on Futures (symbol change + every 25s)
+  useEffect(() => {
+    if (!hydrated || market !== "um_futures") {
+      setDerivativesData(null);
+      setDerivativesLoading(false);
+      return;
+    }
+    let ac: AbortController | null = null;
+    const cached = derivCacheRef.current.get(symbol);
+    if (cached) {
+      setDerivativesData(cached.data);
+      setDerivativesLoading(false);
+    } else {
+      setDerivativesData(null);
+      setDerivativesLoading(true);
+    }
+
+    const loadDerivatives = async (force = false) => {
+      const cur = derivCacheRef.current.get(symbol);
+      if (!force && cur && Date.now() - cur.fetchedAt < DERIVATIVES_CACHE_TTL_MS) {
+        return;
+      }
+      ac?.abort();
+      const ctrl = new AbortController();
+      ac = ctrl;
+      try {
+        const res = await fetch(`/api/derivatives?symbol=${encodeURIComponent(symbol)}`, {
+          cache: "no-store",
+          signal: ctrl.signal,
+        });
+        if (!res.ok || ctrl.signal.aborted) return;
+        const json = (await res.json()) as SymbolDerivativesData;
+        if (ctrl.signal.aborted) return;
+        derivCacheRef.current.set(symbol, { data: json, fetchedAt: Date.now() });
+        while (derivCacheRef.current.size > 48) {
+          const oldest = derivCacheRef.current.keys().next().value;
+          if (!oldest) break;
+          derivCacheRef.current.delete(oldest);
+        }
+        setDerivativesData(json);
+      } catch {
+        /* non-blocking */
+      } finally {
+        if (!ctrl.signal.aborted) setDerivativesLoading(false);
+      }
+    };
+
+    void loadDerivatives(false);
+    const id = window.setInterval(() => {
+      if (document.visibilityState === "visible") void loadDerivatives(true);
+    }, DERIVATIVES_REFRESH_MS);
+    return () => {
+      ac?.abort();
+      window.clearInterval(id);
+    };
+  }, [hydrated, market, symbol]);
+
+  // Load persisted price alerts & evaluate against live market prices
+  useEffect(() => {
+    if (!hydrated) return;
+    setAlerts(loadPriceAlerts());
+  }, [hydrated]);
+
+  const runAlertEvaluation = useCallback((extraPrices?: Record<string, number>) => {
+    const curAlerts = alertsRef.current;
+    if (curAlerts.length === 0 || curAlerts.every((a) => a.triggeredAt !== null)) return;
+    const priceMap = new Map<string, number>();
+    for (const s of symbolsRef.current) {
+      if (Number.isFinite(s.lastPrice) && s.lastPrice > 0) priceMap.set(s.symbol, s.lastPrice);
+    }
+    if (extraPrices) {
+      for (const [k, v] of Object.entries(extraPrices)) {
+        if (Number.isFinite(v) && v > 0) priceMap.set(k.toUpperCase(), v);
+      }
+    }
+    const curLatest = dataRef.current?.latest;
+    if (curLatest && Number.isFinite(curLatest.close) && curLatest.close > 0) {
+      priceMap.set(symbolRef.current, curLatest.close);
+    }
+    const res = evaluateAlerts(curAlerts, priceMap);
+    if (res.triggered.length > 0) {
+      savePriceAlerts(res.alerts);
+      setAlerts(res.alerts);
+      playAlertChime();
+      for (const al of res.triggered) {
+        sendAlertNotification(al, priceMap.get(al.symbol));
+      }
+      const first = res.triggered[0];
+      const condText = first.condition === "above" ? "แตะขึ้น" : "แตะลง";
+      const extraCount = res.triggered.length > 1 ? ` (+อีก ${res.triggered.length - 1})` : "";
+      setAlertToast(`🔔 ${coinFromSymbol(first.symbol)} ${condText} ${formatChartPrice(first.targetPrice, precisionRef.current)}${extraCount}`);
+      if (alertToastTimerRef.current !== null) window.clearTimeout(alertToastTimerRef.current);
+      alertToastTimerRef.current = window.setTimeout(() => setAlertToast(null), 6000);
+    }
+  }, []);
+
+  useEffect(() => {
+    runAlertEvaluation();
+  }, [symbols, latest?.close, runAlertEvaluation]);
+
+  useEffect(() => {
+    return () => {
+      if (alertToastTimerRef.current !== null) window.clearTimeout(alertToastTimerRef.current);
+    };
+  }, []);
+
+  // Close symbol picker or alerts drawer when clicking outside
+  useEffect(() => {
+    if (!pickerOpen && !alertsOpen) return;
     const onDown = (e: MouseEvent) => {
-      if (pickerWrapRef.current && !pickerWrapRef.current.contains(e.target as Node)) {
+      if (pickerOpen && pickerWrapRef.current && !pickerWrapRef.current.contains(e.target as Node)) {
         setPickerOpen(false);
+      }
+      if (alertsOpen && alertsWrapRef.current && !alertsWrapRef.current.contains(e.target as Node)) {
+        setAlertsOpen(false);
       }
     };
     window.addEventListener("mousedown", onDown);
     return () => window.removeEventListener("mousedown", onDown);
-  }, [pickerOpen]);
+  }, [pickerOpen, alertsOpen]);
 
   const clearDivergences = useCallback((r: ChartRefs) => {
     for (const s of r.divPriceSeries) r.chart.removeSeries(s);
@@ -1222,6 +1702,106 @@ export function TradingForecastApp() {
     }
   }, []);
 
+  const syncFiboOnChart = useCallback(
+    (
+      r: ChartRefs,
+      mode: ThemeMode,
+      enabled: boolean,
+      fiboSet: FiboSet | null,
+      draftA: { time: number; price: number } | null,
+      opts: {
+        showBands: boolean;
+        includeExtensions: boolean;
+        drawMode: "idle" | "pickA" | "pickB";
+        precision: number;
+      },
+    ) => {
+      for (const l of r.fiboLines) r.candle.removePriceLine(l);
+      r.fiboLines = [];
+      const p = PALETTE[mode];
+
+      // The canvas layer owns every animated Fibonacci pixel; price lines stay for the price-scale labels.
+      r.fiboOverlay.setState({
+        theme: mode,
+        visible: enabled,
+        showBands: opts.showBands,
+        includeExtensions: opts.includeExtensions,
+        precision: opts.precision,
+        committed: enabled ? fiboSet : null,
+        drawMode: opts.drawMode,
+        draftA,
+      });
+
+      if (draftA && Number.isFinite(draftA.price) && draftA.price > 0) {
+        r.fiboAnchorSeries.setData([]);
+        r.fiboLines.push(
+          r.candle.createPriceLine({
+            price: draftA.price,
+            color: p.fiboGold,
+            lineWidth: 1,
+            lineStyle: LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: "Fibo จุด A (100%)",
+          }),
+        );
+        return;
+      }
+
+      if (!enabled || !fiboSet) {
+        r.fiboAnchorSeries.setData([]);
+        return;
+      }
+
+      const { startTime, startPrice, endTime, endPrice } = fiboSet.anchor;
+      if (startTime < endTime) {
+        r.fiboAnchorSeries.setData([
+          { time: startTime as UTCTimestamp, value: startPrice },
+          { time: endTime as UTCTimestamp, value: endPrice },
+        ]);
+      } else if (endTime < startTime) {
+        r.fiboAnchorSeries.setData([
+          { time: endTime as UTCTimestamp, value: endPrice },
+          { time: startTime as UTCTimestamp, value: startPrice },
+        ]);
+      } else {
+        r.fiboAnchorSeries.setData([]);
+      }
+      r.fiboAnchorSeries.applyOptions({ color: p.fiboAnchor, visible: true });
+
+      for (const lvl of fiboSet.levels) {
+        let color = p.fiboRetrace;
+        let lineWidth: 1 | 2 = 1;
+        let lineStyle = LineStyle.Dashed;
+
+        if (lvl.isGolden) {
+          color = p.fiboGold;
+          lineWidth = 2;
+          lineStyle = LineStyle.Solid;
+        } else if (lvl.isExtension) {
+          color = p.fiboExt;
+          lineStyle = LineStyle.Dotted;
+        } else if (lvl.ratio === 0 || lvl.ratio === 1) {
+          color = p.fiboEdge;
+          lineStyle = LineStyle.Solid;
+        } else if (lvl.ratio === 0.5) {
+          color = p.fiboMid;
+        }
+
+        r.fiboLines.push(
+          r.candle.createPriceLine({
+            price: lvl.price,
+            color,
+            lineWidth,
+            lineStyle,
+            axisLabelVisible: true,
+            title: `Fibo ${lvl.label}`,
+          }),
+        );
+      }
+    },
+    [],
+  );
+
   const measurePaneMetrics = useCallback((r: ChartRefs, order: readonly ChartPaneId[]) => {
     window.requestAnimationFrame(() => {
       if (refs.current !== r) return;
@@ -1230,6 +1810,7 @@ export function TradingForecastApp() {
         if (id === "price") active.push("price");
         else if (id === "volume" && r.volume && !r.volumeIsOverlay) active.push("volume");
         else if (id === "rsi" && r.rsi && !r.rsiIsOverlay) active.push("rsi");
+        else if (id === "cvd" && r.cvdLine) active.push("cvd");
       }
       const metrics: { id: ChartPaneId; top: number; height: number }[] = [];
       let top = 0;
@@ -1255,12 +1836,14 @@ export function TradingForecastApp() {
       if (id === "price") active.push("price");
       else if (id === "volume" && r.volume && !r.volumeIsOverlay) active.push("volume");
       else if (id === "rsi" && r.rsi && !r.rsiIsOverlay) active.push("rsi");
+      else if (id === "cvd" && r.cvdLine) active.push("cvd");
     }
 
     const getPaneById = (id: ChartPaneId) => {
       if (id === "price") return r.candle.getPane();
       if (id === "volume") return r.volume ? r.volume.getPane() : null;
-      return r.rsi ? r.rsi.getPane() : null;
+      if (id === "rsi") return r.rsi ? r.rsi.getPane() : null;
+      return r.cvdLine ? r.cvdLine.getPane() : null;
     };
 
     for (let targetIdx = 0; targetIdx < active.length; targetIdx++) {
@@ -1293,6 +1876,12 @@ export function TradingForecastApp() {
         borderColor: p.border,
       });
     }
+    if (r.cvdLine) {
+      r.chart.priceScale("right", r.cvdLine.getPane().paneIndex()).applyOptions({
+        scaleMargins: { top: 0.08, bottom: 0.08 },
+        borderColor: p.border,
+      });
+    }
     measurePaneMetrics(r, order);
   }, [measurePaneMetrics]);
 
@@ -1310,6 +1899,7 @@ export function TradingForecastApp() {
       && r.chart.panes().length === panesBefore
       && oldPaneIdx !== pricePaneIdx
       && (!r.rsi || r.rsiIsOverlay || r.rsi.getPane().paneIndex() !== oldPaneIdx)
+      && (!r.cvdLine || r.cvdLine.getPane().paneIndex() !== oldPaneIdx)
       && oldPaneIdx < r.chart.panes().length
     ) {
       r.chart.removePane(oldPaneIdx);
@@ -1373,6 +1963,7 @@ export function TradingForecastApp() {
       && r.chart.panes().length === panesBefore
       && oldPaneIdx !== pricePaneIdx
       && (!r.volume || r.volumeIsOverlay || r.volume.getPane().paneIndex() !== oldPaneIdx)
+      && (!r.cvdLine || r.cvdLine.getPane().paneIndex() !== oldPaneIdx)
       && oldPaneIdx < r.chart.panes().length
     ) {
       r.chart.removePane(oldPaneIdx);
@@ -1416,6 +2007,114 @@ export function TradingForecastApp() {
     syncDivergences(r, mode, showRsiDivRef.current);
   }, [detachRsiPane, syncDivergences, syncPaneLayout]);
 
+  const syncCvdSeriesData = useCallback((r: ChartRefs, computed: ComputedData, mode: ThemeMode) => {
+    if (!r.cvdHist || !r.cvdLine) return;
+    const p = PALETTE[mode];
+    r.cvdHist.setData(
+      computed.cvdPoints.map((pt) => ({
+        time: pt.time as UTCTimestamp,
+        value: pt.delta,
+        color: pt.delta >= 0 ? p.cvdUp : p.cvdDown,
+      })),
+    );
+    r.cvdLine.setData(
+      computed.cvdPoints.map((pt) => ({
+        time: pt.time as UTCTimestamp,
+        value: pt.cvd,
+      })),
+    );
+    const markers: SeriesMarker<Time>[] = computed.cvdDivs.slice(-MAX_DIV_LINES).map((d) => ({
+      time: d.time as UTCTimestamp,
+      position: d.kind === "bull" ? "belowBar" : "aboveBar",
+      color: d.kind === "bull" ? p.up : p.down,
+      shape: d.kind === "bull" ? "arrowUp" : "arrowDown",
+      text: d.kind === "bull" ? "CVD+" : "CVD-",
+    }));
+    markers.sort((a, b) => Number(a.time) - Number(b.time));
+    r.cvdMarkers?.setMarkers(markers);
+  }, []);
+
+  const detachCvdPane = useCallback((r: ChartRefs) => {
+    if (!r.cvdLine && !r.cvdHist) return;
+    r.cvdMarkers?.setMarkers([]);
+    r.cvdMarkers = null;
+    if (r.cvdZeroLine && r.cvdLine) {
+      r.cvdLine.removePriceLine(r.cvdZeroLine);
+    }
+    r.cvdZeroLine = null;
+    const oldPaneIdx = r.cvdLine ? r.cvdLine.getPane().paneIndex() : r.cvdHist!.getPane().paneIndex();
+    const pricePaneIdx = r.candle.getPane().paneIndex();
+    const panesBefore = r.chart.panes().length;
+    if (r.cvdLine) {
+      r.chart.removeSeries(r.cvdLine);
+      r.cvdLine = null;
+    }
+    if (r.cvdHist) {
+      r.chart.removeSeries(r.cvdHist);
+      r.cvdHist = null;
+    }
+    if (
+      r.chart.panes().length === panesBefore
+      && oldPaneIdx !== pricePaneIdx
+      && (!r.volume || r.volumeIsOverlay || r.volume.getPane().paneIndex() !== oldPaneIdx)
+      && (!r.rsi || r.rsiIsOverlay || r.rsi.getPane().paneIndex() !== oldPaneIdx)
+      && oldPaneIdx < r.chart.panes().length
+    ) {
+      r.chart.removePane(oldPaneIdx);
+    }
+    syncPaneLayout(r, themeRef.current, paneOrderRef.current, paneWeightsRef.current);
+  }, [syncPaneLayout]);
+
+  const attachCvdPane = useCallback((r: ChartRefs, mode: ThemeMode) => {
+    if (r.cvdLine && r.cvdHist) return;
+    if (r.cvdLine || r.cvdHist) detachCvdPane(r);
+    const p = PALETTE[mode];
+    const targetPaneIdx = r.chart.addPane().paneIndex();
+    const cvdHist = r.chart.addSeries(
+      HistogramSeries,
+      {
+        priceFormat: { type: "volume" },
+        priceScaleId: "cvd-delta",
+        title: "",
+        lastValueVisible: false,
+        priceLineVisible: false,
+      },
+      targetPaneIdx,
+    );
+    r.chart.priceScale("cvd-delta", targetPaneIdx).applyOptions({ scaleMargins: { top: 0.45, bottom: 0.04 } });
+    const cvdLine = r.chart.addSeries(
+      LineSeries,
+      {
+        color: p.cvdLine,
+        lineWidth: 2,
+        title: "CVD",
+        priceScaleId: "right",
+        priceLineVisible: false,
+        lastValueVisible: true,
+        crosshairMarkerRadius: 3,
+        priceFormat: { type: "volume" },
+      },
+      targetPaneIdx,
+    );
+    const zeroLine = cvdLine.createPriceLine({
+      price: 0,
+      color: p.cvdZero,
+      lineWidth: 1,
+      lineStyle: LineStyle.Dotted,
+      axisLabelVisible: false,
+      title: "",
+    });
+    r.cvdHist = cvdHist;
+    r.cvdLine = cvdLine;
+    r.cvdMarkers = createSeriesMarkers(cvdLine, []);
+    r.cvdZeroLine = zeroLine;
+
+    if (dataRef.current) {
+      syncCvdSeriesData(r, dataRef.current, mode);
+    }
+    syncPaneLayout(r, mode, paneOrderRef.current, paneWeightsRef.current);
+  }, [detachCvdPane, syncCvdSeriesData, syncPaneLayout]);
+
   // Create lightweight-charts v5 instance once + ResizeObserver
   useEffect(() => {
     const el = stageRef.current;
@@ -1458,6 +2157,14 @@ export function TradingForecastApp() {
     const fcHolt = chart.addSeries(LineSeries, { color: p.fcHolt, lineWidth: 1, lineStyle: LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, visible: false });
     const fcAnalog = chart.addSeries(LineSeries, { color: p.fcAnalog, lineWidth: 1, lineStyle: LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, visible: false });
     const fcRegime = chart.addSeries(LineSeries, { color: p.fcRegime, lineWidth: 1, lineStyle: LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, visible: false });
+    const fiboAnchorSeries = chart.addSeries(LineSeries, { color: p.fiboAnchor, lineWidth: 1, lineStyle: LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, visible: showFiboRef.current });
+
+    const fiboOverlay = new FiboOverlayPrimitive();
+    const vpvrPrimitive = new VpvrPrimitive();
+    const riskPrimitive = new RiskPlannerPrimitive();
+    candle.attachPrimitive(vpvrPrimitive);
+    candle.attachPrimitive(fiboOverlay);
+    candle.attachPrimitive(riskPrimitive);
 
     const watermark = createTextWatermark(chart.panes()[0], {
       horzAlign: "center",
@@ -1491,10 +2198,19 @@ export function TradingForecastApp() {
       fcAnalog,
       fcRegime,
       fcLines: [],
+      fiboAnchorSeries,
+      fiboLines: [],
+      fiboOverlay,
+      vpvrPrimitive,
+      riskPrimitive,
       rsi: null,
       rsiIsOverlay: false,
       rsiMarkers: null,
       rsiLines: [],
+      cvdHist: null,
+      cvdLine: null,
+      cvdMarkers: null,
+      cvdZeroLine: null,
       divPriceSeries: [],
       divRsiSeries: [],
       watermark,
@@ -1502,6 +2218,7 @@ export function TradingForecastApp() {
 
     if (showVolumeRef.current) attachVolumePane(bundle, mode, volumeMergedRef.current);
     if (showRsiRef.current) attachRsiPane(bundle, mode, rsiMergedRef.current);
+    if (showCvdRef.current) attachCvdPane(bundle, mode);
     refs.current = bundle;
 
     let crosshairRaf: number | null = null;
@@ -1557,8 +2274,46 @@ export function TradingForecastApp() {
       }
     };
 
+    let downX = 0;
+    let downY = 0;
+    let lastDragDist = 0;
+
+    const resolvePricePaneY = (ev: MouseEvent): number | null => {
+      const pricePane = bundle.candle.getPane();
+      const paneEl = pricePane.getHTMLElement();
+      if (!paneEl) return null;
+      const paneRect = paneEl.getBoundingClientRect();
+      if (
+        ev.clientX < paneRect.left
+        || ev.clientX > paneRect.right
+        || ev.clientY < paneRect.top
+        || ev.clientY > paneRect.bottom
+      ) {
+        return null;
+      }
+      return ev.clientY - paneRect.top;
+    };
+
     const onStageMouseDown = (ev: MouseEvent) => {
       if (ev.button !== 0 || isPanningRef.current) return;
+      if (showRiskPlanRef.current && activeRiskPlanRef.current) {
+        const localY = resolvePricePaneY(ev);
+        if (localY !== null) {
+          const hit = bundle.riskPrimitive.hitTestHandle(localY, 9);
+          if (hit) {
+            ev.stopPropagation();
+            ev.preventDefault();
+            draggingRiskHandleRef.current = hit;
+            bundle.chart.applyOptions({ handleScroll: { pressedMouseMove: false } });
+            document.body.style.cursor = "ns-resize";
+            cancelScheduledViewSave();
+            return;
+          }
+        }
+      }
+      downX = ev.clientX;
+      downY = ev.clientY;
+      lastDragDist = 0;
       isPanningRef.current = true;
       chartColRef.current?.classList.add("is-panning");
       cancelScheduledViewSave();
@@ -1568,8 +2323,46 @@ export function TradingForecastApp() {
       }
     };
 
-    const onWindowMouseUp = () => {
+    const onWindowMouseMove = (ev: MouseEvent) => {
+      const handle = draggingRiskHandleRef.current;
+      if (!handle) return;
+      const pricePane = bundle.candle.getPane();
+      const paneEl = pricePane.getHTMLElement();
+      if (!paneEl) return;
+      const paneRect = paneEl.getBoundingClientRect();
+      const paneSz = bundle.chart.paneSize(pricePane.paneIndex());
+      const clampedY = Math.max(0, Math.min(paneSz.height, ev.clientY - paneRect.top));
+      const px = bundle.candle.coordinateToPrice(clampedY);
+      if (px === null || !Number.isFinite(px) || px <= 0) return;
+      const dp = Math.min(8, Math.max(0, precisionRef.current + 1));
+      const rounded = Number(px.toFixed(dp));
+      if (!Number.isFinite(rounded) || rounded <= 0) return;
+      const sym = symbolRef.current;
+      setRiskPlans((prev) => {
+        const cur = prev[sym];
+        if (!cur) return prev;
+        const next: RiskPlanState =
+          handle === "entry"
+            ? { ...cur, entry: rounded }
+            : handle === "sl"
+              ? { ...cur, stopLoss: rounded }
+              : { ...cur, takeProfit: rounded };
+        return { ...prev, [sym]: next };
+      });
+    };
+
+    const onWindowMouseUp = (ev?: Event) => {
+      if (draggingRiskHandleRef.current) {
+        draggingRiskHandleRef.current = null;
+        document.body.style.cursor = "";
+        bundle.chart.applyOptions({ handleScroll: { pressedMouseMove: true } });
+        return;
+      }
       if (!isPanningRef.current) return;
+      if (ev && "clientX" in ev && "clientY" in ev) {
+        const me = ev as MouseEvent;
+        lastDragDist = Math.hypot(me.clientX - downX, me.clientY - downY);
+      }
       isPanningRef.current = false;
       chartColRef.current?.classList.remove("is-panning");
       flushCrosshair();
@@ -1580,7 +2373,109 @@ export function TradingForecastApp() {
       }
     };
 
+    /** Pane-0-local pointer resolution shared by the Fibo click picker and the live hover overlay. */
+    const resolvePanePoint = (ev: MouseEvent): { x: number; y: number; price: number; time: number } | null => {
+      const curCandles = dataRef.current?.candles;
+      if (!curCandles || curCandles.length === 0) return null;
+
+      const pricePane = bundle.candle.getPane();
+      const paneIdx = pricePane.paneIndex();
+      const paneEl = pricePane.getHTMLElement();
+      if (!paneEl) return null;
+      const paneRect = paneEl.getBoundingClientRect();
+      const paneSz = bundle.chart.paneSize(paneIdx);
+      const leftScaleW = bundle.chart.priceScale("left", paneIdx).width();
+      const localX = ev.clientX - (paneRect.left + leftScaleW);
+      const localY = ev.clientY - paneRect.top;
+      if (localX < 0 || localX > paneSz.width || localY < 0 || localY > paneSz.height) return null;
+
+      const price = bundle.candle.coordinateToPrice(localY);
+      if (price === null || !Number.isFinite(price) || price <= 0) return null;
+
+      const timeScale = bundle.chart.timeScale();
+      const rawTime = timeScale.coordinateToTime(localX);
+      const rawLogical = timeScale.coordinateToLogical(localX);
+
+      let time: number;
+      if (typeof rawTime === "number" && Number.isFinite(rawTime)) {
+        time = rawTime;
+      } else if (typeof rawLogical === "number" && Number.isFinite(rawLogical)) {
+        const clampedIdx = Math.min(curCandles.length - 1, Math.max(0, Math.round(rawLogical)));
+        time = curCandles[clampedIdx].time;
+      } else {
+        time = curCandles[curCandles.length - 1].time;
+      }
+      return { x: localX, y: localY, price, time };
+    };
+
+    // Live Fibo cursor feed & Risk handle cursor feedback: canvas-only, so hovering never re-renders React.
+    const onStageMouseMove = (ev: MouseEvent) => {
+      if (fiboDrawModeRef.current !== "idle") {
+        const pt = resolvePanePoint(ev);
+        bundle.fiboOverlay.setHoverTarget(
+          pt ? { time: pt.time, price: pt.price, x: pt.x, y: pt.y } : null,
+        );
+        return;
+      }
+      if (showRiskPlanRef.current && activeRiskPlanRef.current && !isPanningRef.current && !draggingRiskHandleRef.current) {
+        const localY = resolvePricePaneY(ev);
+        const hit = localY !== null ? bundle.riskPrimitive.hitTestHandle(localY, 9) : null;
+        el.style.cursor = hit ? "ns-resize" : "";
+      } else if (el.style.cursor) {
+        el.style.cursor = "";
+      }
+    };
+
+    const onStageMouseLeave = () => {
+      if (el.style.cursor) el.style.cursor = "";
+      if (fiboDrawModeRef.current === "idle") return;
+      bundle.fiboOverlay.setHoverTarget(null);
+    };
+
+    const onStageClick = (ev: MouseEvent) => {
+      if (ev.button !== 0) return;
+      const modeNow = fiboDrawModeRef.current;
+      if (modeNow === "idle" || lastDragDist >= 5) return;
+      const pt = resolvePanePoint(ev);
+      if (!pt) return;
+      const clickedPrice = pt.price;
+      const clickedTime = pt.time;
+
+      if (modeNow === "pickA") {
+        setFiboDraftA({ time: clickedTime, price: clickedPrice });
+        setFiboDrawMode("pickB");
+      } else if (modeNow === "pickB") {
+        const draftA = fiboDraftARef.current;
+        if (!draftA) {
+          setFiboDrawMode("idle");
+          return;
+        }
+        if (Math.abs(clickedPrice - draftA.price) <= 0) return;
+        const key = `${symbolRef.current}|${intervalRef.current}`;
+        setManualFibos((prev) => {
+          const entries = Object.entries(prev).filter(([k]) => k !== key);
+          entries.push([
+            key,
+            {
+              startTime: draftA.time,
+              startPrice: draftA.price,
+              endTime: clickedTime,
+              endPrice: clickedPrice,
+            },
+          ]);
+          return Object.fromEntries(entries.slice(-30));
+        });
+        setShowFibo(true);
+        setFiboDraftA(null);
+        setFiboDrawMode("idle");
+      }
+    };
+
     el.addEventListener("mousedown", onStageMouseDown, { capture: true });
+    el.addEventListener("click", onStageClick);
+    el.addEventListener("mousemove", onStageMouseMove);
+    el.addEventListener("mouseleave", onStageMouseLeave);
+    window.addEventListener("mousemove", onWindowMouseMove);
     window.addEventListener("mouseup", onWindowMouseUp);
     window.addEventListener("blur", onWindowMouseUp);
 
@@ -1664,6 +2559,9 @@ export function TradingForecastApp() {
         if (bundle.rsi && !bundle.rsiIsOverlay) {
           active.push({ id: "rsi", factor: bundle.rsi.getPane().getStretchFactor() });
         }
+        if (bundle.cvdLine) {
+          active.push({ id: "cvd", factor: bundle.cvdLine.getPane().getStretchFactor() });
+        }
         if (active.length > 1) {
           const sum = active.reduce((acc, a) => acc + a.factor, 0) || 1;
           const prev = paneWeightsRef.current;
@@ -1675,6 +2573,7 @@ export function TradingForecastApp() {
             Math.abs(next.price - prev.price) > 0.005
             || Math.abs(next.volume - prev.volume) > 0.005
             || Math.abs(next.rsi - prev.rsi) > 0.005
+            || Math.abs(next.cvd - prev.cvd) > 0.005
           ) {
             setPaneWeights(next);
           }
@@ -1689,9 +2588,15 @@ export function TradingForecastApp() {
 
     return () => {
       isPanningRef.current = false;
+      draggingRiskHandleRef.current = null;
+      document.body.style.cursor = "";
       pendingLoadOlderRef.current = false;
       chartColRef.current?.classList.remove("is-panning");
       el.removeEventListener("mousedown", onStageMouseDown, { capture: true });
+      el.removeEventListener("click", onStageClick);
+      el.removeEventListener("mousemove", onStageMouseMove);
+      el.removeEventListener("mouseleave", onStageMouseLeave);
+      window.removeEventListener("mousemove", onWindowMouseMove);
       window.removeEventListener("mouseup", onWindowMouseUp);
       window.removeEventListener("blur", onWindowMouseUp);
       el.removeEventListener("mouseup", onStageMouseUp);
@@ -1700,10 +2605,13 @@ export function TradingForecastApp() {
       window.cancelAnimationFrame(raf);
       ro.disconnect();
       refs.current = null;
+      candle.detachPrimitive(vpvrPrimitive);
+      candle.detachPrimitive(fiboOverlay);
+      candle.detachPrimitive(riskPrimitive);
       chart.remove();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [attachRsiPane, attachVolumePane, measurePaneMetrics]);
+  }, [attachCvdPane, attachRsiPane, attachVolumePane, measurePaneMetrics]);
 
   // Apply Dark / Light theme live without losing zoom/pan
   useEffect(() => {
@@ -1745,6 +2653,11 @@ export function TradingForecastApp() {
     if (r.volume && !r.volumeIsOverlay) {
       r.chart.priceScale("right", r.volume.getPane().paneIndex()).applyOptions({ borderColor: p.border });
     }
+    if (r.cvdLine) {
+      r.cvdLine.applyOptions({ color: p.cvdLine });
+      r.cvdZeroLine?.applyOptions({ color: p.cvdZero });
+      r.chart.priceScale("right", r.cvdLine.getPane().paneIndex()).applyOptions({ borderColor: p.border });
+    }
     if (dataRef.current) {
       if (r.volume) {
         const upC = r.volumeIsOverlay ? p.volOverlayUp : p.volUp;
@@ -1757,10 +2670,19 @@ export function TradingForecastApp() {
           })),
         );
       }
+      if (r.cvdLine && r.cvdHist) {
+        syncCvdSeriesData(r, dataRef.current, theme);
+      }
       syncDivergences(r, theme, showRsiDivRef.current);
       syncForecastOnChart(r, forecastRef.current, theme, showForecastRef.current, showModelsRef.current, dataRef.current.precision, dataRef.current.minMove);
+      syncFiboOnChart(r, theme, showFiboRef.current, activeFibo, fiboDraftARef.current, {
+        showBands: showFiboBgRef.current,
+        includeExtensions: showFiboExtRef.current,
+        drawMode: fiboDrawModeRef.current,
+        precision: dataRef.current.precision,
+      });
     }
-  }, [theme, syncDivergences, syncForecastOnChart]);
+  }, [theme, activeFibo, syncCvdSeriesData, syncDivergences, syncForecastOnChart, syncFiboOnChart]);
 
   // Watermark sync
   useEffect(() => {
@@ -1770,6 +2692,17 @@ export function TradingForecastApp() {
       lines: [{ text: `${coin}USDT · ${TF_LABELS[interval]}`, color: PALETTE[theme].watermark, fontSize: 34, fontStyle: "bold" }],
     });
   }, [theme, coin, interval]);
+
+  const putClientForecastCache = useCallback((key: string, fc: ForecastResult | null) => {
+    const fcMap = clientForecastCacheRef.current;
+    if (fcMap.has(key)) fcMap.delete(key);
+    fcMap.set(key, fc);
+    while (fcMap.size > 64) {
+      const oldest = fcMap.keys().next().value;
+      if (!oldest) break;
+      fcMap.delete(oldest);
+    }
+  }, []);
 
   // Recompute lightweight LRC channel immediately and fetch heavy ensemble + backtest from backend
   useEffect(() => {
@@ -1790,7 +2723,7 @@ export function TradingForecastApp() {
     }
 
     const lastBar = computed.candles[computed.candles.length - 1];
-    const fcKey = `${symbol}|${interval}|${horizon}|${resolvedLrcLen}|${lastBar.time}|${lastBar.close}|${computed.candles.length}`;
+    const fcKey = `${market}|${symbol}|${interval}|${horizon}|${resolvedLrcLen}|${lastBar.time}|${lastBar.close}|${computed.candles.length}`;
 
     const applyFc = (fc: ForecastResult | null) => {
       forecastRef.current = fc;
@@ -1821,6 +2754,28 @@ export function TradingForecastApp() {
       return;
     }
 
+    const computeLocalFc = () => {
+      const closedTime =
+        computed.candles.length >= 2
+          ? computed.candles[computed.candles.length - 2].time
+          : computed.candles[0].time;
+      const btKey = `${market}|${symbol}|${interval}|${horizon}|${resolvedLrcLen}|${closedTime}`;
+      const hasBt = btCacheRef.current?.key === btKey;
+      const fc = buildForecastResult(computed.candles, interval, horizon, {
+        includeBacktest: !hasBt,
+        cachedBacktest: hasBt ? btCacheRef.current?.metrics : null,
+        lrcLength: resolvedLrcLen,
+      });
+      if (fc && !hasBt) btCacheRef.current = { key: btKey, metrics: fc.backtest };
+      putClientForecastCache(fcKey, fc);
+      applyFc(fc);
+    };
+
+    if (market !== "um_futures") {
+      computeLocalFc();
+      return;
+    }
+
     forecastAbortRef.current?.abort();
     const ac = new AbortController();
     forecastAbortRef.current = ac;
@@ -1836,32 +2791,13 @@ export function TradingForecastApp() {
         if (ac.signal.aborted) return;
         if (json.forecast !== undefined) {
           const fc = json.forecast ?? null;
-          const fcMap = clientForecastCacheRef.current;
-          if (fcMap.has(fcKey)) fcMap.delete(fcKey);
-          fcMap.set(fcKey, fc);
-          while (fcMap.size > 64) {
-            const oldest = fcMap.keys().next().value;
-            if (!oldest) break;
-            fcMap.delete(oldest);
-          }
+          putClientForecastCache(fcKey, fc);
           applyFc(fc);
         }
       } catch {
         /* fallback only if offline / backend unreachable and not aborted */
         if (ac.signal.aborted) return;
-        const closedTime =
-          computed.candles.length >= 2
-            ? computed.candles[computed.candles.length - 2].time
-            : computed.candles[0].time;
-        const btKey = `${symbol}|${interval}|${horizon}|${resolvedLrcLen}|${closedTime}`;
-        const hasBt = btCacheRef.current?.key === btKey;
-        const fc = buildForecastResult(computed.candles, interval, horizon, {
-          includeBacktest: !hasBt,
-          cachedBacktest: hasBt ? btCacheRef.current?.metrics : null,
-          lrcLength: resolvedLrcLen,
-        });
-        if (fc && !hasBt) btCacheRef.current = { key: btKey, metrics: fc.backtest };
-        applyFc(fc);
+        computeLocalFc();
       } finally {
         if (forecastAbortRef.current === ac) forecastAbortRef.current = null;
       }
@@ -1870,7 +2806,7 @@ export function TradingForecastApp() {
     return () => {
       ac.abort();
     };
-  }, [horizon, resolvedLrcLen, symbol, interval, syncForecastOnChart]);
+  }, [market, horizon, resolvedLrcLen, symbol, interval, syncForecastOnChart, putClientForecastCache]);
 
   // Overlay & pane visibility / merge / order toggles
   useEffect(() => {
@@ -1918,6 +2854,45 @@ export function TradingForecastApp() {
   useEffect(() => {
     const r = refs.current;
     if (!r) return;
+    if (showCvd) attachCvdPane(r, themeRef.current);
+    else detachCvdPane(r);
+  }, [showCvd, attachCvdPane, detachCvdPane]);
+
+  useEffect(() => {
+    const r = refs.current;
+    if (!r) return;
+    r.vpvrPrimitive.setState({
+      theme,
+      visible: showVpvr,
+      candles: showVpvr ? (dataRef.current?.candles ?? []) : [],
+      precision,
+    });
+  }, [theme, showVpvr, barCount, latest?.close, latest?.time, precision]);
+
+  useEffect(() => {
+    if (!showRiskPlan || riskPlans[symbol]) return;
+    const candles = dataRef.current?.candles;
+    if (!candles || candles.length === 0) return;
+    const seeded = seedDefaultRiskPlan(candles, precision);
+    if (seeded) {
+      setRiskPlans((prev) => (prev[symbol] ? prev : { ...prev, [symbol]: seeded }));
+    }
+  }, [showRiskPlan, symbol, barCount, precision, riskPlans]);
+
+  useEffect(() => {
+    const r = refs.current;
+    if (!r) return;
+    r.riskPrimitive.setState({
+      theme,
+      visible: showRiskPlan,
+      plan: activeRiskPlan,
+      precision,
+    });
+  }, [theme, showRiskPlan, activeRiskPlan, precision]);
+
+  useEffect(() => {
+    const r = refs.current;
+    if (!r) return;
     syncPaneLayout(r, themeRef.current, paneOrder, paneWeights);
   }, [paneOrder, paneWeights, syncPaneLayout]);
 
@@ -1935,6 +2910,67 @@ export function TradingForecastApp() {
     syncDivergences(r, themeRef.current, showRsiDiv);
   }, [showRsiDiv, syncDivergences]);
 
+  // Cancel any in-progress A->B manual Fibo drawing on symbol/TF switch or Escape key
+  useEffect(() => {
+    setFiboDrawMode("idle");
+    setFiboDraftA(null);
+  }, [symbol, interval]);
+
+  // Leaving draw mode must drop the stale cursor so the overlay stops its RAF loop
+  useEffect(() => {
+    if (fiboDrawMode !== "idle") return;
+    refs.current?.fiboOverlay.setHoverTarget(null);
+  }, [fiboDrawMode]);
+
+  useEffect(() => {
+    if (fiboDrawMode === "idle") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setFiboDrawMode("idle");
+        setFiboDraftA(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [fiboDrawMode]);
+
+  // Compute & render Auto/Manual Fibonacci retracement + extension levels on chart
+  const fiboKey = `${symbol}|${interval}`;
+  const activeManualFibo = manualFibos[fiboKey] ?? null;
+  const resolvedFiboLookback = resolveFiboLookback(fiboLookback, interval);
+
+  useEffect(() => {
+    const candles = dataRef.current?.candles;
+    let nextFibo: FiboSet | null = null;
+    if (showFibo && candles && candles.length >= 5) {
+      const anchor = activeManualFibo
+        ? { ...activeManualFibo, mode: "manual" as const }
+        : detectAutoFiboAnchor(candles, resolvedFiboLookback);
+      nextFibo = buildFiboSet(anchor, { includeExtensions: showFiboExt });
+    }
+    setActiveFibo(nextFibo);
+    const r = refs.current;
+    if (r) {
+      syncFiboOnChart(r, themeRef.current, showFibo, nextFibo, fiboDraftA, {
+        showBands: showFiboBg,
+        includeExtensions: showFiboExt,
+        drawMode: fiboDrawMode,
+        precision: dataRef.current?.precision ?? 2,
+      });
+    }
+  }, [
+    showFibo,
+    resolvedFiboLookback,
+    showFiboExt,
+    showFiboBg,
+    fiboDrawMode,
+    activeManualFibo,
+    fiboDraftA,
+    barCount,
+    latest?.time,
+    syncFiboOnChart,
+  ]);
+
   const applyChartSeriesData = useCallback((r: ChartRefs, computed: ComputedData, mode: ThemeMode) => {
     const p = PALETTE[mode];
     const priceFmt = { type: "price" as const, precision: computed.precision, minMove: computed.minMove };
@@ -1948,6 +2984,7 @@ export function TradingForecastApp() {
     r.lrcLower.applyOptions({ priceFormat: priceFmt });
     r.boUpper.applyOptions({ priceFormat: priceFmt });
     r.boLower.applyOptions({ priceFormat: priceFmt });
+    r.fiboAnchorSeries.applyOptions({ priceFormat: priceFmt });
 
     r.candle.setData(computed.candles.map((c) => ({ time: c.time as UTCTimestamp, open: c.open, high: c.high, low: c.low, close: c.close })));
     if (r.volume) {
@@ -1965,8 +3002,17 @@ export function TradingForecastApp() {
     r.boUpper.setData(computed.boUpper);
     r.boLower.setData(computed.boLower);
     if (r.rsi) r.rsi.setData(computed.rsi14);
+    if (r.cvdLine && r.cvdHist) syncCvdSeriesData(r, computed, mode);
+    if (showVpvrRef.current) {
+      r.vpvrPrimitive.setState({
+        theme: mode,
+        visible: true,
+        candles: computed.candles,
+        precision: computed.precision,
+      });
+    }
     syncDivergences(r, mode, showRsiDivRef.current);
-  }, [syncDivergences]);
+  }, [syncCvdSeriesData, syncDivergences]);
 
   // Auto-load older candles when user pans/zooms near left edge
   const loadOlderKlines = useCallback(async () => {
@@ -1985,7 +3031,7 @@ export function TradingForecastApp() {
 
     try {
       const res = await fetch(
-        `/api/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=${HISTORY_PAGE_LIMIT}&before=${oldest}`,
+        `/api/klines?symbol=${encodeURIComponent(symbol)}&market=${market}&interval=${interval}&limit=${HISTORY_PAGE_LIMIT}&before=${oldest}`,
         { cache: "no-store", signal: ac.signal },
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -2020,6 +3066,7 @@ export function TradingForecastApp() {
       dataRef.current = computed;
       setPrecision(computed.precision);
       setDivCount(computed.divs.length);
+      setCvdDivCount(computed.cvdDivs.length);
       setBoCount(computed.breakouts.length);
       setLatestDiv(computed.divs[computed.divs.length - 1] ?? null);
       setLatestBo(computed.latestBreakout);
@@ -2041,20 +3088,9 @@ export function TradingForecastApp() {
       loadingOlderRef.current = false;
       setLoadingOlder(false);
     }
-  }, [symbol, interval, applyChartSeriesData]);
+  }, [market, symbol, interval, applyChartSeriesData]);
 
   loadOlderRef.current = loadOlderKlines;
-
-  const putClientForecastCache = useCallback((key: string, fc: ForecastResult | null) => {
-    const fcMap = clientForecastCacheRef.current;
-    if (fcMap.has(key)) fcMap.delete(key);
-    fcMap.set(key, fc);
-    while (fcMap.size > 64) {
-      const oldest = fcMap.keys().next().value;
-      if (!oldest) break;
-      fcMap.delete(oldest);
-    }
-  }, []);
 
   const renderChartBundle = useCallback(
     (
@@ -2064,6 +3100,7 @@ export function TradingForecastApp() {
       resetZoom: boolean,
       targetSymbol: string,
       targetInterval: KlineInterval,
+      targetMarket: WorkspaceMarket,
       serverForecast?: ForecastResult | null,
     ) => {
       const lrcLen = lrcLenRef.current;
@@ -2072,6 +3109,7 @@ export function TradingForecastApp() {
       setLatest(computed.latest);
       setPrecision(computed.precision);
       setDivCount(computed.divs.length);
+      setCvdDivCount(computed.cvdDivs.length);
       setBoCount(computed.breakouts.length);
       setLatestDiv(computed.divs[computed.divs.length - 1] ?? null);
       setLatestBo(computed.latestBreakout);
@@ -2081,7 +3119,7 @@ export function TradingForecastApp() {
       // Prefer backend-computed forecast (0 CPU on client); fall back cleanly when absent
       const h = horizonRef.current;
       const lastBar = candles[candles.length - 1];
-      const fcKey = `${targetSymbol}|${targetInterval}|${h}|${lrcLen}|${lastBar.time}|${lastBar.close}|${candles.length}`;
+      const fcKey = `${targetMarket}|${targetSymbol}|${targetInterval}|${h}|${lrcLen}|${lastBar.time}|${lastBar.close}|${candles.length}`;
       let fc: ForecastResult | null;
       if (serverForecast !== undefined) {
         fc = serverForecast;
@@ -2090,7 +3128,7 @@ export function TradingForecastApp() {
         fc = clientForecastCacheRef.current.get(fcKey) ?? null;
       } else {
         const closedTime = candles.length >= 2 ? candles[candles.length - 2].time : candles[0].time;
-        const btKey = `${targetSymbol}|${targetInterval}|${h}|${lrcLen}|${closedTime}`;
+        const btKey = `${targetMarket}|${targetSymbol}|${targetInterval}|${h}|${lrcLen}|${closedTime}`;
         const hasBt = btCacheRef.current?.key === btKey;
         fc = buildForecastResult(candles, targetInterval, h, {
           includeBacktest: !hasBt,
@@ -2166,8 +3204,8 @@ export function TradingForecastApp() {
     [applyChartSeriesData, putClientForecastCache, syncForecastOnChart],
   );
 
-  const putClientCache = useCallback((sym: string, tf: KlineInterval, candles: Candle[], hasMore: boolean) => {
-    const key = `${sym}|${tf}`;
+  const putClientCache = useCallback((mkt: WorkspaceMarket, sym: string, tf: KlineInterval, candles: Candle[], hasMore: boolean) => {
+    const key = `${mkt}|${sym}|${tf}`;
     const map = clientKlineCacheRef.current;
     if (map.has(key)) map.delete(key);
     map.set(key, { candles, hasMore, fetchedAt: Date.now() });
@@ -2183,7 +3221,7 @@ export function TradingForecastApp() {
     inflightRef.current?.abort();
     const ac = new AbortController();
     inflightRef.current = ac;
-    const cacheKey = `${symbol}|${interval}`;
+    const cacheKey = `${market}|${symbol}|${interval}`;
     const cachedClient = resetZoom && !forceFresh ? clientKlineCacheRef.current.get(cacheKey) : undefined;
     let usedClientInstant = false;
 
@@ -2205,11 +3243,11 @@ export function TradingForecastApp() {
         setLoading(false);
         setCacheTag("CLIENT");
         const cLast = cachedClient.candles[cachedClient.candles.length - 1];
-        const cFcKey = `${symbol}|${interval}|${horizonRef.current}|${lrcLenRef.current}|${cLast.time}|${cLast.close}|${cachedClient.candles.length}`;
+        const cFcKey = `${market}|${symbol}|${interval}|${horizonRef.current}|${lrcLenRef.current}|${cLast.time}|${cLast.close}|${cachedClient.candles.length}`;
         const cachedFc = clientForecastCacheRef.current.has(cFcKey)
           ? clientForecastCacheRef.current.get(cFcKey)
           : undefined;
-        renderChartBundle(cachedClient.candles, 0, 0, true, symbol, interval, cachedFc);
+        renderChartBundle(cachedClient.candles, 0, 0, true, symbol, interval, market, cachedFc);
         if (Date.now() - cachedClient.fetchedAt <= CLIENT_KLINE_FRESH_MS[interval]) {
           inflightRef.current = null;
           return;
@@ -2225,6 +3263,7 @@ export function TradingForecastApp() {
         setLatest(null);
         setForecast(null);
         setBoCount(0);
+        setCvdDivCount(0);
         setLatestBo(null);
       }
     }
@@ -2243,7 +3282,7 @@ export function TradingForecastApp() {
           ? `&includeForecast=1&horizon=${horizonRef.current}&lrc=${lrcLenRef.current}`
           : "";
       const res = await fetch(
-        `/api/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=${reqLimit}${fcQuery}${freshParam}`,
+        `/api/klines?symbol=${encodeURIComponent(symbol)}&market=${market}&interval=${interval}&limit=${reqLimit}${fcQuery}${freshParam}`,
         { cache: "no-store", signal: ac.signal },
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -2274,14 +3313,15 @@ export function TradingForecastApp() {
         hasLoadedFullRef.current = true;
       }
 
-      putClientCache(symbol, interval, candles, nextHasMore);
+      putClientCache(market, symbol, interval, candles, nextHasMore);
 
       const prevLen = prevCandles.length;
       const newBars = prevLastTime === null ? 0 : candles.filter((c) => c.time > prevLastTime).length;
       const lastNow = candles[candles.length - 1];
       let serverForecast = json.forecast;
       if (
-        serverForecast === undefined
+        market === "um_futures"
+        && serverForecast === undefined
         && prevCandles.length > 0
         && reqLimit < KLINE_HISTORY_LIMIT
         && (newBars > 0 || prevLastClose !== lastNow.close)
@@ -2299,7 +3339,7 @@ export function TradingForecastApp() {
           /* fall back inside renderChartBundle only if unreachable */
         }
       }
-      renderChartBundle(candles, prevLen, newBars, resetZoom && !usedClientInstant, symbol, interval, serverForecast);
+      renderChartBundle(candles, prevLen, newBars, resetZoom && !usedClientInstant, symbol, interval, market, serverForecast);
       setLastSyncLabel(formatBkkHms());
     } catch {
       if (!ac.signal.aborted && resetZoom && !usedClientInstant) {
@@ -2311,7 +3351,7 @@ export function TradingForecastApp() {
         setLoading(false);
       }
     }
-  }, [symbol, interval, renderChartBundle, putClientCache]);
+  }, [market, symbol, interval, renderChartBundle, putClientCache]);
 
   useEffect(() => {
     if (!hydrated) return;
@@ -2333,6 +3373,203 @@ export function TradingForecastApp() {
       forecastAbortRef.current?.abort();
     };
   }, [hydrated, fetchKlines]);
+
+  // Lightweight 3-second shared live price tick sync (non-blocking scanner patch + O(1) last candle update)
+  useEffect(() => {
+    if (!hydrated) return;
+
+    const pollLivePrices = async () => {
+      if (document.visibilityState !== "visible") return;
+      if (isPanningRef.current || livePriceInflightRef.current) return;
+      livePriceInflightRef.current = true;
+
+      try {
+        const headers: Record<string, string> = {};
+        if (livePriceEtagRef.current) {
+          headers["If-None-Match"] = livePriceEtagRef.current;
+        }
+        const res = await fetch("/api/live-prices", { cache: "no-store", headers });
+        if (res.status === 304) {
+          setLastSyncLabel(formatBkkHms());
+          return;
+        }
+        if (!res.ok) return;
+
+        const etag = res.headers.get("ETag");
+        if (etag) livePriceEtagRef.current = etag;
+        const json = (await res.json()) as { updatedAt?: number; prices?: Record<string, number> };
+        if (isPanningRef.current || !json.prices) return;
+
+        const prices = json.prices;
+        const tickTimeMs = typeof json.updatedAt === "number" && json.updatedAt > 0 ? json.updatedAt : Date.now();
+
+        runAlertEvaluation(prices);
+
+        if (marketRef.current !== "um_futures") {
+          setLastSyncLabel(formatBkkHms(tickTimeMs));
+          return;
+        }
+
+        startTransition(() => {
+          setSymbols((prev) => {
+            if (prev.length === 0) return prev;
+            const resPatch = patchClientSymbolsWithLivePrices(prev, prices);
+            return resPatch.changedCount > 0 ? resPatch.next : prev;
+          });
+        });
+
+        const activeSym = symbolRef.current;
+        const activeTf = intervalRef.current;
+        const livePx = prices[activeSym];
+        const curData = dataRef.current;
+
+        if (curData && curData.candles.length > 0 && curData.latest && Number.isFinite(livePx) && livePx > 0) {
+          const nextCandles = applyLivePriceToCandles(curData.candles, activeTf, {
+            symbol: activeSym,
+            price: livePx,
+            timeMs: tickTimeMs,
+          });
+          const prevLast = curData.candles[curData.candles.length - 1];
+          const nextLast = nextCandles[nextCandles.length - 1];
+          if (nextLast.time >= prevLast.time && (nextLast.time !== prevLast.time || nextLast.close !== prevLast.close)) {
+            curData.candles = nextCandles;
+            const nextPct = nextLast.open > 0 ? ((nextLast.close - nextLast.open) / nextLast.open) * 100 : 0;
+            const nextLatest: HudBar = {
+              ...curData.latest,
+              time: nextLast.time,
+              open: nextLast.open,
+              high: nextLast.high,
+              low: nextLast.low,
+              close: nextLast.close,
+              volume: nextLast.volume,
+              pct: nextPct,
+            };
+            curData.latest = nextLatest;
+            curData.byTime.set(nextLast.time, nextLatest);
+
+            const r = refs.current;
+            if (r) {
+              try {
+                r.candle.update({
+                  time: nextLast.time as UTCTimestamp,
+                  open: nextLast.open,
+                  high: nextLast.high,
+                  low: nextLast.low,
+                  close: nextLast.close,
+                });
+                if (r.volume) {
+                  const p = PALETTE[themeRef.current];
+                  const upC = r.volumeIsOverlay ? p.volOverlayUp : p.volUp;
+                  const dnC = r.volumeIsOverlay ? p.volOverlayDown : p.volDown;
+                  r.volume.update({
+                    time: nextLast.time as UTCTimestamp,
+                    value: nextLast.volume,
+                    color: nextLast.close >= nextLast.open ? upC : dnC,
+                  });
+                }
+              } catch {
+                /* ignore if chart instance was mid-reset */
+              }
+            }
+
+            setLatest(nextLatest);
+            putClientCache("um_futures", activeSym, activeTf, nextCandles, hasMoreHistoryRef.current);
+          }
+        }
+
+        setLastSyncLabel(formatBkkHms(tickTimeMs));
+      } catch {
+        /* non-blocking: next 3s tick or 15s full sync will recover */
+      } finally {
+        livePriceInflightRef.current = false;
+      }
+    };
+
+    const id = window.setInterval(() => {
+      void pollLivePrices();
+    }, LIVE_PRICE_POLL_MS);
+    const onWake = () => {
+      if (document.visibilityState === "visible") void pollLivePrices();
+    };
+    window.addEventListener("focus", onWake);
+    document.addEventListener("visibilitychange", onWake);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener("focus", onWake);
+      document.removeEventListener("visibilitychange", onWake);
+    };
+  }, [hydrated, putClientCache, runAlertEvaluation]);
+
+  // Daily unique visitor pill: record once per mount, then poll the shared counter smoothly.
+  useEffect(() => {
+    if (!hydrated) return;
+    let cancelled = false;
+
+    const readStoredId = (): string | null => {
+      try {
+        return window.localStorage.getItem(VISITOR_STORAGE_KEY);
+      } catch {
+        return null;
+      }
+    };
+
+    async function recordVisit() {
+      const clientId = readStoredId();
+      // Non-PII device signature: viewport class only, no fingerprint of user identity.
+      const screenSig = `${window.screen?.width || 0}x${window.screen?.height || 0}|${Math.round((window.devicePixelRatio || 1) * 10)}`;
+      try {
+        const res = await fetch("/api/visitors", {
+          method: "POST",
+          cache: "no-store",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ clientId, screenSig }),
+        });
+        if (!res.ok || cancelled) return;
+        const json = (await res.json()) as { todayUnique?: unknown; clientId?: unknown };
+        if (cancelled) return;
+        const serverVid = json.clientId;
+        if (typeof serverVid === "string" && serverVid) {
+          try {
+            window.localStorage.setItem(VISITOR_STORAGE_KEY, serverVid);
+          } catch {
+            /* private mode / quota: cookie anchor still dedupes */
+          }
+        }
+        if (typeof json.todayUnique === "number") setTodayVisitors(json.todayUnique);
+      } catch {
+        /* non-blocking: the poll below recovers */
+      }
+    }
+
+    const refreshVisitors = async () => {
+      try {
+        const res = await fetch("/api/visitors", { cache: "no-store" });
+        if (!res.ok || cancelled) return;
+        const json = (await res.json()) as { todayUnique?: unknown };
+        if (cancelled) return;
+        if (typeof json.todayUnique === "number") setTodayVisitors(json.todayUnique);
+      } catch {
+        /* non-blocking */
+      }
+    };
+
+    void recordVisit();
+
+    const id = window.setInterval(() => {
+      void refreshVisitors();
+    }, VISITOR_POLL_MS);
+    const onWake = () => {
+      if (document.visibilityState === "visible") void refreshVisitors();
+    };
+    window.addEventListener("focus", onWake);
+    document.addEventListener("visibilitychange", onWake);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+      window.removeEventListener("focus", onWake);
+      document.removeEventListener("visibilitychange", onWake);
+    };
+  }, [hydrated]);
 
   const focusForecast = useCallback(() => {
     const r = refs.current;
@@ -2374,21 +3611,94 @@ export function TradingForecastApp() {
   }, []);
 
   const handleScannerRefresh = useCallback(() => {
-    void fetchSymbols(false);
+    void fetchSymbols(false, marketRef.current);
   }, [fetchSymbols]);
+
+  const handleSelectMarket = useCallback((nextMarket: WorkspaceMarket) => {
+    if (nextMarket === marketRef.current) return;
+    savedChartViewRef.current = null;
+    setMarket(nextMarket);
+    if (nextMarket !== "um_futures") {
+      setScannerFilter((cur) => (cur === "neg_funding" ? "all" : cur));
+      setScannerSortBy((cur) => (cur === "fundingRatePct" ? "quoteVolume" : cur));
+    }
+  }, []);
+
+  const handleAddAlert = useCallback((input: NewPriceAlertInput) => {
+    setAlerts(addPriceAlert(input));
+    void requestAlertNotificationPermission();
+  }, []);
+
+  const handleDeleteAlert = useCallback((id: string) => {
+    setAlerts(removePriceAlert(id));
+  }, []);
+
+  const handleClearTriggeredAlerts = useCallback(() => {
+    setAlerts(clearTriggeredAlerts());
+  }, []);
+
+  const handleRiskPlanChange = useCallback((next: RiskPlanState) => {
+    const sym = symbolRef.current;
+    const dp = Math.min(8, Math.max(0, precisionRef.current + 1));
+    const roundPx = (v: number) => Number(v.toFixed(dp));
+    setRiskPlans((prev) => {
+      const cur = prev[sym];
+      let adjusted = next;
+      if (cur && cur.side !== next.side && Number.isFinite(next.entry) && next.entry > 0) {
+        const slDist = Math.max(next.entry * 0.002, Math.abs(next.entry - next.stopLoss));
+        const tpDist = Math.max(next.entry * 0.004, Math.abs(next.takeProfit - next.entry));
+        adjusted = {
+          ...next,
+          stopLoss: roundPx(next.side === "long" ? Math.max(next.entry * 0.0001, next.entry - slDist) : next.entry + slDist),
+          takeProfit: roundPx(next.side === "long" ? next.entry + tpDist : Math.max(next.entry * 0.0001, next.entry - tpDist)),
+        };
+      }
+      return { ...prev, [sym]: adjusted };
+    });
+  }, []);
+
+  const handleApplyRiskRR = useCallback((rr: number) => {
+    const sym = symbolRef.current;
+    const dp = Math.min(8, Math.max(0, precisionRef.current + 1));
+    const roundPx = (v: number) => Number(v.toFixed(dp));
+    setRiskPlans((prev) => {
+      const cur = prev[sym];
+      if (!cur || !Number.isFinite(cur.entry) || cur.entry <= 0) return prev;
+      const dist = Math.max(cur.entry * 0.001, Math.abs(cur.entry - cur.stopLoss));
+      const tp = cur.side === "long" ? cur.entry + dist * rr : Math.max(cur.entry * 0.0001, cur.entry - dist * rr);
+      return { ...prev, [sym]: { ...cur, takeProfit: roundPx(tp) } };
+    });
+  }, []);
+
+  const handleResetRiskPlan = useCallback(() => {
+    const candles = dataRef.current?.candles;
+    if (!candles || candles.length === 0) return;
+    const sym = symbolRef.current;
+    setRiskPlans((prev) => {
+      const side = prev[sym]?.side ?? "long";
+      const seeded = seedDefaultRiskPlan(candles, precisionRef.current, side);
+      return seeded ? { ...prev, [sym]: seeded } : prev;
+    });
+  }, []);
 
   const handleResetWorkspace = useCallback(() => {
     const def = createDefaultWorkspaceState();
     clearWorkspaceState();
     try {
       window.localStorage.removeItem(SCANNER_COL_STORAGE_KEY);
-      window.localStorage.removeItem(SYMBOLS_CACHE_KEY);
-      window.sessionStorage.removeItem(SYMBOLS_CACHE_KEY);
+      window.localStorage.removeItem(LEGACY_SCANNER_COL_STORAGE_KEY);
+      for (const m of MARKET_OPTIONS) {
+        window.localStorage.removeItem(symbolsCacheKey(m));
+        window.sessionStorage.removeItem(symbolsCacheKey(m));
+      }
     } catch {
       /* ignore */
     }
     savedChartViewRef.current = null;
     hasAppliedSavedViewRef.current = true;
+    setRiskPlans({});
+    setRiskPopoverOpen(false);
+    setAlertsOpen(false);
     applySavedWorkspace(def);
     window.dispatchEvent(new Event("jc-reset-columns"));
     setRestoredNotice("รีเซ็ตเป็นค่าเริ่มต้นแล้ว");
@@ -2612,6 +3922,15 @@ export function TradingForecastApp() {
   const liveTone: MotionTone = latest ? (latest.pct > 0 ? "up" : latest.pct < 0 ? "down" : "flat") : "flat";
   const fmtTopPx = (v: number) => formatChartPrice(v, precision);
   const fmtTopPct = (v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(2)}%`;
+  const activeTicker = symbolMap.get(symbol);
+  const fibo618Price = useMemo(
+    () => activeFibo?.levels.find((l) => Math.abs(l.ratio - 0.618) < 0.001)?.price ?? null,
+    [activeFibo],
+  );
+  const activeAlertsCount = useMemo(
+    () => alerts.filter((a) => a.triggeredAt === null).length,
+    [alerts],
+  );
 
   const renderDockPanel = (id: PanelId) => {
     const layout = panels[id];
@@ -2650,6 +3969,7 @@ export function TradingForecastApp() {
         onDragZoneChange={handleDragZoneChange}
       >
         <MarketScannerBody
+          market={market}
           symbol={symbol}
           symbols={symbols}
           symbolsLoading={symbolsLoading}
@@ -2852,13 +4172,35 @@ export function TradingForecastApp() {
         </div>
 
         <div className="jc-sym-grp">
+          <div className="jc-seg-box jc-market-seg" role="group" aria-label="เลือกตลาดซื้อขาย">
+            <span className="jc-seg-label">ตลาด</span>
+            {MARKET_OPTIONS.map((m) => (
+              <button
+                key={m}
+                type="button"
+                className={`jc-seg-btn${market === m ? " is-on" : ""}`}
+                aria-pressed={market === m}
+                onClick={() => handleSelectMarket(m)}
+                title={
+                  m === "um_futures"
+                    ? "ตลาดสัญญาถาวร (Futures)"
+                    : m === "spot"
+                      ? "ตลาดซื้อขายทันที (Spot)"
+                      : "ตลาดโทเคน Alpha"
+                }
+              >
+                {MARKET_LABELS[m]}
+              </button>
+            ))}
+          </div>
+
           <div className="jc-sym-pick" ref={pickerWrapRef}>
             <button
               type="button"
               className="jc-sym-btn"
               onClick={() => setPickerOpen((v) => !v)}
               aria-expanded={pickerOpen}
-              title="คลิกเพื่อค้นหาและเปลี่ยนเหรียญจากฐานข้อมูลตลาดสด (Perpetual)"
+              title={`คลิกเพื่อค้นหาและเปลี่ยนเหรียญจากฐานข้อมูลตลาดสด (${MARKET_LABELS[market]})`}
             >
               <span>{coin}<small>/USDT</small></span>
               <span className="jc-sym-caret" aria-hidden="true">▾</span>
@@ -2958,12 +4300,13 @@ export function TradingForecastApp() {
 
           {latest && (
             <span className="jc-px num">
-              <AnimatedPrice value={latest.close} format={fmtTopPx} />
+              <AnimatedPrice value={latest.close} format={fmtTopPx} resetKey={symbol} />
               <AnimatedPrice
                 value={latest.pct}
                 format={fmtTopPct}
                 className={latest.pct >= 0 ? "pos" : "neg"}
                 flashClassName="is-small"
+                resetKey={symbol}
               />
             </span>
           )}
@@ -2975,6 +4318,21 @@ export function TradingForecastApp() {
             <span className="beacon" aria-hidden="true" />
             {lastSyncLabel ? `ข้อมูลสด · ${lastSyncLabel}` : "ข้อมูลสด · อัตโนมัติ"}
           </span>
+
+          {todayVisitors !== null && (
+            <span
+              className="jc-visitor-tag num"
+              title="จำนวนผู้เข้าใช้งานไม่ซ้ำกันวันนี้ (นับเฉพาะคนจริง รีเซ็ต 00:00 น. เวลาไทย)"
+            >
+              <svg className="jc-vis-ico" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                <circle cx="8" cy="5.2" r="2.6" />
+                <path d="M2.8 13.4c.5-2.5 2.5-3.9 5.2-3.9s4.7 1.4 5.2 3.9" />
+              </svg>
+              <span>วันนี้</span>
+              <b><SplitFlap value={todayVisitors.toLocaleString("en-US")} compact resetKey="visitors" /></b>
+              <span>คน</span>
+            </span>
+          )}
         </div>
 
         <div className="jc-ctrl-grp">
@@ -3044,7 +4402,62 @@ export function TradingForecastApp() {
           >
             📋 ตลาด ({symbols.length || "…"})
           </button>
+
+          <MarketRegimeStrip regime={regime} />
+          <CandleCloseCountdown interval={interval} />
+          {market === "um_futures" && (
+            <FundingCountdownChip
+              fundingRatePct={activeTicker?.fundingRatePct ?? derivativesData?.funding?.fundingRatePct ?? null}
+              nextFundingTimeMs={activeTicker?.nextFundingTimeMs ?? derivativesData?.funding?.nextFundingTimeMs ?? null}
+              dailyFundingPct={activeTicker?.dailyFundingPct ?? derivativesData?.funding?.dailyFundingPct ?? null}
+            />
+          )}
+
+          <div className="jc-alerts-wrap" ref={alertsWrapRef}>
+            <button
+              type="button"
+              className={`btn btn-sm btn-top jc-alerts-btn${alertsOpen ? " is-panel-on" : ""}`}
+              aria-expanded={alertsOpen}
+              onClick={() => setAlertsOpen((v) => !v)}
+              title="ตั้งค่าแจ้งเตือนราคาเป้าหมายพร้อมเสียงและแจ้งเตือนเบราว์เซอร์"
+            >
+              🔔 แจ้งเตือน
+              {activeAlertsCount > 0 && <span className="jc-alerts-badge num">{activeAlertsCount}</span>}
+            </button>
+            {alertsOpen && (
+              <AlertsDrawer
+                alerts={alerts}
+                currentSymbol={symbol}
+                currentPrice={latest?.close ?? activeTicker?.lastPrice ?? null}
+                fibo618Price={fibo618Price}
+                precision={precision}
+                onAdd={handleAddAlert}
+                onDelete={handleDeleteAlert}
+                onClearTriggered={handleClearTriggeredAlerts}
+                onTestChime={playAlertChime}
+                onClose={() => setAlertsOpen(false)}
+              />
+            )}
+          </div>
+
           <ThemeToggle />
+
+          <a
+            className="btn jc-github-link"
+            href="https://github.com/jaturapornchai/jchart"
+            target="_blank"
+            rel="noopener noreferrer"
+            title="ดูซอร์สโค้ด JChart บน GitHub"
+            aria-label="เปิดโปรเจกต์ JChart บน GitHub"
+          >
+            <svg className="jc-gh-ico" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
+              <path
+                fill="currentColor"
+                d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59 .4 .07 .55-.17 .55-.38 0-.19-.01-.82-.01-1.49-2.01 .37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53 .63-.01 1.08 .58 1.23 0.82 0.72 1.21 1.87 .87 2.33 .66 .07-.52 .28-.87 .51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87 .31-1.59 .82-2.15-.08-.2-.36-1.02 .08-2.12 0 0 .67-.21 2.2 .82 .64-.18 1.32-.27 2-.27s1.36 .09 2 .27c1.53-1.04 2.2-.82 2.2-.82 .44 1.1 .16 1.92 .08 2.12 .51 .56 .82 1.27 .82 2.15 0 3.07-1.87 3.75-3.65 3.95 .29 .25 .54 .73 .54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21 .15 .46 .55 .38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"
+              />
+            </svg>
+            <span>GitHub</span>
+          </a>
         </div>
       </header>
 
@@ -3108,6 +4521,8 @@ export function TradingForecastApp() {
                         className={`coin-pill-chg num ${ticker.priceChangePercent >= 0 ? "pos" : "neg"}`}
                         flashClassName="is-small"
                         duration={320}
+                        resetKey={sym}
+                        compact
                       />
                     )}
                   </button>
@@ -3208,6 +4623,50 @@ export function TradingForecastApp() {
           </button>
           <button
             type="button"
+            className={`ind-pill${showCvd ? " is-on" : ""}`}
+            aria-pressed={showCvd}
+            onClick={() => setShowCvd((v) => !v)}
+            title="ปริมาณซื้อ-ขายสะสมสุทธิ (CVD) พร้อมสัญญาณ Divergence"
+          >
+            <span className="ind-sw sw-cvd" aria-hidden="true" />CVD{cvdDivCount > 0 ? ` (${cvdDivCount})` : ""}
+          </button>
+          <button
+            type="button"
+            className={`ind-pill${showVpvr ? " is-on" : ""}`}
+            aria-pressed={showVpvr}
+            onClick={() => setShowVpvr((v) => !v)}
+            title="Volume Profile ช่วงที่มองเห็น (POC / VAH / VAL)"
+          >
+            <span className="ind-sw sw-vpvr" aria-hidden="true" />VPVR
+          </button>
+          <button
+            type="button"
+            className={`ind-pill${showRiskPlan ? " is-on" : ""}`}
+            aria-pressed={showRiskPlan}
+            onClick={() => {
+              setShowRiskPlan((prev) => {
+                const next = !prev;
+                setRiskPopoverOpen(next);
+                return next;
+              });
+            }}
+            title="เปิด/ปิดเส้นวางแผน Long/Short และคำนวณ R:R อัตโนมัติ (ลากเส้นบนกราฟได้)"
+          >
+            <span className="ind-sw sw-risk" aria-hidden="true" />วางแผนไม้ R:R
+          </button>
+          {showRiskPlan && (
+            <button
+              type="button"
+              className={`jc-lrc-btn jc-risk-edit-btn${riskPopoverOpen ? " is-on" : ""}`}
+              aria-pressed={riskPopoverOpen}
+              onClick={() => setRiskPopoverOpen((v) => !v)}
+              title="เปิด/ปิดหน้าต่างปรับค่า Entry / SL / TP / Leverage"
+            >
+              ⚙ ปรับ R:R
+            </button>
+          )}
+          <button
+            type="button"
             className={`ind-pill${showBreakout ? " is-on" : ""}`}
             aria-pressed={showBreakout}
             onClick={() => setShowBreakout((v) => !v)}
@@ -3215,6 +4674,95 @@ export function TradingForecastApp() {
           >
             <span className="ind-sw sw-bo" aria-hidden="true" />ทะลุแนวต้าน / หลุดแนวรับ{boCount > 0 ? ` (${boCount})` : ""}
           </button>
+          <button
+            type="button"
+            className={`ind-pill${showFibo ? " is-on" : ""}`}
+            aria-pressed={showFibo}
+            onClick={() => setShowFibo((v) => !v)}
+            title="เปิด/ปิดระดับ Fibonacci Retracement (0%–100%) และ Extension (127.2%, 161.8%)"
+          >
+            <span className="ind-sw sw-fibo" aria-hidden="true" />
+            Fibo {activeManualFibo ? "(วาดเอง)" : showFibo ? `${resolvedFiboLookback}` : ""}
+          </button>
+          <button
+            type="button"
+            className={`ind-pill jc-fibo-draw-btn${fiboDrawMode !== "idle" ? " is-draw" : ""}`}
+            aria-pressed={fiboDrawMode !== "idle"}
+            onClick={() => {
+              if (fiboDrawMode === "idle") {
+                setShowFibo(true);
+                setFiboDraftA(null);
+                setFiboDrawMode("pickA");
+              } else {
+                setFiboDraftA(null);
+                setFiboDrawMode("idle");
+              }
+            }}
+            title={
+              fiboDrawMode === "idle"
+                ? "วาด Fibo เอง: คลิกจุดเริ่มต้น A (100%) แล้วคลิกจุดสิ้นสุด B (0%) บนกราฟ"
+                : "กำลังอยู่ในโหมดวาด Fibo · กดอีกครั้งหรือกด Esc เพื่อยกเลิก"
+            }
+          >
+            <span className="jc-fibo-draw-ico" aria-hidden="true">✏️</span>
+            {fiboDrawMode === "pickA" ? "กำลังวางจุด A…" : fiboDrawMode === "pickB" ? "กำลังวางจุด B…" : "วาดเอง"}
+          </button>
+          {(showFibo || fiboDrawMode !== "idle") && (
+            <div className="jc-lrc-seg jc-fibo-seg" role="group" aria-label="ตั้งค่า Fibonacci">
+              <span className="jc-lrc-lbl">Fibo</span>
+              {activeManualFibo ? (
+                <button
+                  type="button"
+                  className="jc-lrc-btn is-reset"
+                  onClick={() =>
+                    setManualFibos((prev) => {
+                      const next = { ...prev };
+                      delete next[fiboKey];
+                      return next;
+                    })
+                  }
+                  title="ลบ Fibo ที่วาดเองแล้วกลับไปคำนวณ Swing อัตโนมัติ"
+                >
+                  ↺ กลับ Auto
+                </button>
+              ) : (
+                FIBO_LOOKBACK_OPTIONS.map((opt) => (
+                  <button
+                    key={String(opt)}
+                    type="button"
+                    className={`jc-lrc-btn${fiboLookback === opt ? " is-on" : ""}`}
+                    aria-pressed={fiboLookback === opt}
+                    onClick={() => setFiboLookback(opt)}
+                    title={
+                      opt === "auto"
+                        ? "เลือกจำนวนแท่งย้อนหลังหา Swing High/Low อัตโนมัติตาม Timeframe"
+                        : `หา Swing High/Low จาก ${opt} แท่งล่าสุด`
+                    }
+                  >
+                    {opt === "auto" ? "อัตโนมัติ" : opt}
+                  </button>
+                ))
+              )}
+              <button
+                type="button"
+                className={`jc-lrc-btn${showFiboExt ? " is-on" : ""}`}
+                aria-pressed={showFiboExt}
+                onClick={() => setShowFiboExt((v) => !v)}
+                title="แสดงเป้าหมาย Extension 127.2% และ 161.8%"
+              >
+                Ext
+              </button>
+              <button
+                type="button"
+                className={`jc-lrc-btn${showFiboBg ? " is-on" : ""}`}
+                aria-pressed={showFiboBg}
+                onClick={() => setShowFiboBg((v) => !v)}
+                title="เปิด/ปิดแถบสีพื้นหลังโซน Fibonacci"
+              >
+                แถบสี
+              </button>
+            </div>
+          )}
         </div>
         <span className="jc-hint">
           {loadingOlder
@@ -3224,6 +4772,12 @@ export function TradingForecastApp() {
               : "เวลาไทย (UTC+7)"}
         </span>
       </div>
+
+      {market === "um_futures" && (
+        <div className="jc-deriv-bar">
+          <DerivativesStrip loading={derivativesLoading} data={derivativesData} />
+        </div>
+      )}
 
       <main className="jc-workspace" ref={workspaceRef}>
         {topPanels.length > 0 && (
@@ -3253,6 +4807,7 @@ export function TradingForecastApp() {
 
           <div className="jc-chart-col" ref={chartColRef}>
             <ChartHud
+              symbol={symbol}
               latest={latest}
               latestDiv={latestDiv}
               latestBo={latestBo}
@@ -3264,15 +4819,45 @@ export function TradingForecastApp() {
               showRsi={showRsi}
               showRsiDiv={showRsiDiv}
               showBreakout={showBreakout}
+              showFibo={showFibo}
+              activeFibo={activeFibo}
               hudUpdaterRef={hudUpdaterRef}
             />
 
-            <div ref={stageRef} className="jc-stage" />
+            <div ref={stageRef} className={`jc-stage${fiboDrawMode !== "idle" ? " is-drawing" : ""}`} />
+
+            {fiboDrawMode !== "idle" && (
+              <div className="fibo-draw-banner" role="status">
+                <span className="fibo-draw-dot" aria-hidden="true" />
+                <span>
+                  {fiboDrawMode === "pickA"
+                    ? "โหมดวาด Fibo: คลิกบนกราฟเพื่อวางจุดเริ่มต้น A (100%)"
+                    : "วางจุด A แล้ว — คลิกบนกราฟเพื่อวางจุดสิ้นสุด B (0%)"}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-xs"
+                  onClick={() => {
+                    setFiboDraftA(null);
+                    setFiboDrawMode("idle");
+                  }}
+                >
+                  ยกเลิก (Esc)
+                </button>
+              </div>
+            )}
 
             {paneMetrics.map((m, idx) => {
               const showControls = paneMetrics.length > 1 || (showVolume && volumeMerged) || (showRsi && rsiMerged);
               if (!showControls || m.height < 26) return null;
-              const label = m.id === "price" ? "ราคา" : m.id === "volume" ? "ปริมาณซื้อขาย" : "RSI 14";
+              const label =
+                m.id === "price"
+                  ? "ราคา"
+                  : m.id === "volume"
+                    ? "ปริมาณซื้อขาย"
+                    : m.id === "rsi"
+                      ? "RSI 14"
+                      : "CVD (เดลต้า)";
               return (
                 <div
                   key={m.id}
@@ -3302,7 +4887,7 @@ export function TradingForecastApp() {
                       แยก RSI ⊞
                     </button>
                   )}
-                  {m.id !== "price" && (
+                  {(m.id === "volume" || m.id === "rsi") && (
                     <button
                       type="button"
                       className="pane-ctrl-btn is-merge"
@@ -3340,7 +4925,11 @@ export function TradingForecastApp() {
                     <button
                       type="button"
                       className="pane-ctrl-btn is-close"
-                      onClick={() => (m.id === "volume" ? setShowVolume(false) : setShowRsi(false))}
+                      onClick={() => {
+                        if (m.id === "volume") setShowVolume(false);
+                        else if (m.id === "rsi") setShowRsi(false);
+                        else if (m.id === "cvd") setShowCvd(false);
+                      }}
                       title={`ซ่อนช่อง ${label}`}
                       aria-label={`ซ่อนช่อง ${label}`}
                     >
@@ -3350,6 +4939,32 @@ export function TradingForecastApp() {
                 </div>
               );
             })}
+
+            {showRiskPlan && riskPopoverOpen && activeRiskPlan && riskMetrics && (
+              <RiskPlannerPopover
+                plan={activeRiskPlan}
+                metrics={riskMetrics}
+                precision={precision}
+                onChange={handleRiskPlanChange}
+                onApplyRR={handleApplyRiskRR}
+                onReset={handleResetRiskPlan}
+                onClose={() => setRiskPopoverOpen(false)}
+              />
+            )}
+
+            {alertToast && (
+              <div className="jc-alert-toast" role="status" aria-live="polite">
+                <span>{alertToast}</span>
+                <button
+                  type="button"
+                  className="btn btn-xs"
+                  onClick={() => setAlertToast(null)}
+                  aria-label="ปิดการแจ้งเตือน"
+                >
+                  ✕
+                </button>
+              </div>
+            )}
 
             {loading && (
               <div className="chart-overlay" role="status">

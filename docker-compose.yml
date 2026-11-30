@@ -1,0 +1,14 @@
+services:
+  jchart:
+    build: .
+    container_name: jchart
+    restart: unless-stopped
+    network_mode: host
+    env_file: .env
+    environment:
+      PORT: "3310"
+      HOSTNAME: "0.0.0.0"
+      TZ: "Asia/Bangkok"
+      VISITORS_DATA_PATH: "/data/visitors.json"
+    volumes:
+      - ./data:/data
