@@ -18,7 +18,7 @@ function buildCacheHeaders(
     ? "no-store"
     : hasBefore
       ? "public, max-age=1800, s-maxage=3600, stale-while-revalidate=7200"
-      : "public, max-age=15, s-maxage=20, stale-while-revalidate=120";
+      : "public, max-age=5, s-maxage=10, stale-while-revalidate=60";
   const headers: Record<string, string> = {
     "Cache-Control": cc,
     "X-JChart-Cache": status,

@@ -22,7 +22,7 @@ function makeCandles(count: number, startSec = 1_700_000_000, stepSec = 3600): C
 test("klineCache: HIT, STALE, and MISS respect adaptive TTLs", () => {
   const cache = new KlineLruCache(16);
   const ttl1h = getKlineCacheTtl("1h", false);
-  assert.equal(ttl1h.freshMs, 45_000);
+  assert.equal(ttl1h.freshMs, 15_000);
   assert.equal(ttl1h.staleMs, 300_000);
 
   const histTtl = getKlineCacheTtl("15m", true);
@@ -32,11 +32,11 @@ test("klineCache: HIT, STALE, and MISS respect adaptive TTLs", () => {
   const t0 = 10_000_000;
   cache.set("BTCUSDT", "1h", 300, null, candles, true, t0);
 
-  const hit = cache.get("BTCUSDT", "1h", 300, null, t0 + 10_000);
+  const hit = cache.get("BTCUSDT", "1h", 300, null, t0 + 5_000);
   assert.equal(hit.status, "HIT");
   assert.equal(hit.candles.length, 100);
 
-  const stale = cache.get("BTCUSDT", "1h", 300, null, t0 + 60_000);
+  const stale = cache.get("BTCUSDT", "1h", 300, null, t0 + 30_000);
   assert.equal(stale.status, "STALE");
 
   const miss = cache.get("BTCUSDT", "1h", 300, null, t0 + 350_000);

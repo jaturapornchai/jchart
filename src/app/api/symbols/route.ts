@@ -22,7 +22,7 @@ function respondSnapshot(
     ETag: snap.etag,
     "Cache-Control": fresh
       ? "no-store"
-      : "public, max-age=20, s-maxage=30, stale-while-revalidate=120",
+      : "public, max-age=5, s-maxage=10, stale-while-revalidate=60",
     "X-JChart-Cache": cacheStatus,
     "X-JChart-Cache-Age": String(ageSec),
   };

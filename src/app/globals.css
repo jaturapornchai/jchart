@@ -135,7 +135,6 @@ button, input { font: inherit; color: inherit; }
 .beacon::before, .beacon::after { content: ""; position: absolute; inset: 0; border-radius: 50%; border: 1.5px solid currentColor; animation: radar 2.2s cubic-bezier(.2, .6, .3, 1) infinite; }
 .beacon::after { animation-delay: 1.1s; }
 .spin { display: inline-block; vertical-align: -2px; flex: none; width: 13px; height: 13px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .7s linear infinite; }
-.spin-once { display: inline-block; animation: spin .75s var(--ease); }
 
 /* ---------- Full-Screen Terminal Layout ---------- */
 .jc-shell {
@@ -1395,10 +1394,36 @@ button, input { font: inherit; color: inherit; }
 .fc-target-chg { font-family: var(--mono); font-size: 13px; font-weight: 700; }
 .fc-meta { font-size: 11px; color: var(--dim); }
 
-/* Directional tick flash */
-.jc-flash { position: relative; display: inline-block; border-radius: 5px; }
-.jc-flash.is-up { animation: flashUp .85s var(--ease) both; }
-.jc-flash.is-down { animation: flashDown .85s var(--ease) both; }
+/* ---------- Directional tick flash (top bar px, coin pills, live HUD, forecast) ----------
+   Zero layout shift by construction: inline-block on the text baseline, and the pill's
+   breathing room is symmetric padding cancelled by an equal negative margin, so the
+   occupied box is byte-identical whether the flash is running or not. Only
+   background-color / box-shadow / an inset ::after sweep ever paint. */
+.jc-flash {
+  position: relative;
+  display: inline-block;
+  vertical-align: baseline;
+  padding: 0 3px;
+  margin: 0 -3px;
+  border-radius: 5px;
+  will-change: background-color, box-shadow;
+}
+.jc-flash.is-up { animation: flashUp .8s var(--ease) both; }
+.jc-flash.is-down { animation: flashDown .8s var(--ease) both; }
+/* specular highlight that sweeps once across the pill, then fades out crisply */
+.jc-flash.is-up::after,
+.jc-flash.is-down::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background-repeat: no-repeat;
+  background-size: 180% 100%;
+  animation: flashSweep .8s var(--ease) both;
+}
+.jc-flash.is-up::after { background-image: linear-gradient(100deg, transparent 22%, color-mix(in srgb, var(--green) 46%, transparent) 50%, transparent 78%); }
+.jc-flash.is-down::after { background-image: linear-gradient(100deg, transparent 22%, color-mix(in srgb, var(--red) 46%, transparent) 50%, transparent 78%); }
 
 /* Animated radial confidence ring */
 .fc-ring { position: relative; display: grid; justify-items: center; gap: 2px; width: 86px; }
@@ -1956,13 +1981,88 @@ button, input { font: inherit; color: inherit; }
   0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 40%, transparent); }
   50% { box-shadow: 0 0 10px -2px color-mix(in srgb, currentColor 70%, transparent); }
 }
+/* Luminous emerald / crimson tick pill — hairline inset ring keeps the edge crisp on
+   Dark Obsidian, the low-alpha tint keeps it legible on Light Porcelain. */
 @keyframes flashUp {
-  0% { background: color-mix(in srgb, var(--green) 34%, transparent); box-shadow: 0 0 14px -4px var(--green); }
-  100% { background: transparent; box-shadow: none; }
+  0% {
+    background-color: color-mix(in srgb, var(--green) 26%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--green) 44%, transparent), 0 0 16px -6px var(--green);
+  }
+  55% {
+    background-color: color-mix(in srgb, var(--green) 11%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--green) 18%, transparent), 0 0 12px -7px var(--green);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: inset 0 0 0 1px transparent, 0 0 16px -6px transparent;
+  }
 }
 @keyframes flashDown {
-  0% { background: color-mix(in srgb, var(--red) 34%, transparent); box-shadow: 0 0 14px -4px var(--red); }
-  100% { background: transparent; box-shadow: none; }
+  0% {
+    background-color: color-mix(in srgb, var(--red) 26%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--red) 44%, transparent), 0 0 16px -6px var(--red);
+  }
+  55% {
+    background-color: color-mix(in srgb, var(--red) 11%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--red) 18%, transparent), 0 0 12px -7px var(--red);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: inset 0 0 0 1px transparent, 0 0 16px -6px transparent;
+  }
+}
+@keyframes flashSweep {
+  0% { background-position: -90% 0; opacity: .95; }
+  62% { background-position: 175% 0; opacity: .32; }
+  100% { background-position: 175% 0; opacity: 0; }
+}
+
+/* ---------- Market-table cell tick highlight (ForecastPanel px / 1h / 24h) ---------- */
+.sc-tick { display: inline-block; padding: 0 3px; margin: 0 -3px; border-radius: 4px; will-change: background-color, transform; }
+.sc-tick-up { animation: scTickUp .75s var(--ease) both; }
+.sc-tick-down { animation: scTickDown .75s var(--ease) both; }
+@keyframes scTickUp {
+  0% {
+    background-color: color-mix(in srgb, var(--green) 30%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--green) 42%, transparent);
+    transform: scale(1.04);
+  }
+  42% {
+    background-color: color-mix(in srgb, var(--green) 13%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--green) 16%, transparent);
+    transform: scale(1);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: inset 0 0 0 1px transparent;
+    transform: scale(1);
+  }
+}
+@keyframes scTickDown {
+  0% {
+    background-color: color-mix(in srgb, var(--red) 30%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--red) 42%, transparent);
+    transform: scale(1.04);
+  }
+  42% {
+    background-color: color-mix(in srgb, var(--red) 13%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--red) 16%, transparent);
+    transform: scale(1);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: inset 0 0 0 1px transparent;
+    transform: scale(1);
+  }
+}
+/* eco-tier fallback: flat colour tint only, no glow / sweep / scale */
+@keyframes tintUp {
+  0% { background-color: color-mix(in srgb, var(--green) 22%, transparent); }
+  100% { background-color: transparent; }
+}
+@keyframes tintDown {
+  0% { background-color: color-mix(in srgb, var(--red) 22%, transparent); }
+  100% { background-color: transparent; }
 }
 /* Dock / float / splitter / favourite-star motion */
 @keyframes headSheen {
@@ -2009,6 +2109,14 @@ button, input { font: inherit; color: inherit; }
   .fc-card, .fc-model-row, .fc-analog-item, .chart-hud, .jc-popover { opacity: 1 !important; transform: none !important; }
   .wbar-fill, .gauge-fill { transform: none !important; }
   .spx-sweep, .radar-arm, .shm-row { display: none; }
+  /* price / percent ticks: value still updates, the luminous flash does not run at all */
+  .jc-flash, .jc-flash.is-up, .jc-flash.is-down,
+  .sc-tick, .sc-tick-up, .sc-tick-down {
+    background: transparent !important;
+    box-shadow: none !important;
+    transform: none !important;
+  }
+  .jc-flash.is-up::after, .jc-flash.is-down::after { display: none; }
   /* dock / float / splitter / star: keep the static end-state, drop every moving part */
   .dock-panel.is-float, .dock-zone, .dock-overlay { opacity: 1 !important; transform: none !important; }
   .dock-head-sheen { display: none; }
@@ -2080,6 +2188,13 @@ button, input { font: inherit; color: inherit; }
 :root[data-perf="eco"] .radar-core { animation: none; }
 :root[data-perf="eco"] .spx-sweep { animation: none; opacity: .3; }
 :root[data-perf="eco"] .shm-row { animation: none; }
+/* tick highlights degrade to a short flat tint: no sweep layer, no glow, no scale */
+:root[data-perf="eco"] .jc-flash.is-up::after,
+:root[data-perf="eco"] .jc-flash.is-down::after { display: none; }
+:root[data-perf="eco"] .jc-flash.is-up,
+:root[data-perf="eco"] .sc-tick-up { animation: tintUp .4s linear both; box-shadow: none; }
+:root[data-perf="eco"] .jc-flash.is-down,
+:root[data-perf="eco"] .sc-tick-down { animation: tintDown .4s linear both; box-shadow: none; }
 /* snappier interaction feedback: short transitions keep drag + scroll responsive on low-spec hardware */
 :root[data-perf="eco"] .dock-panel,
 :root[data-perf="eco"] .dock-zone,

@@ -51,7 +51,7 @@ export async function GET(req: Request) {
       { symbol, interval, horizon, lrcLength, forecast, cache },
       {
         headers: {
-          "Cache-Control": "public, max-age=15, s-maxage=25, stale-while-revalidate=120",
+          "Cache-Control": "public, max-age=5, s-maxage=10, stale-while-revalidate=60",
           "X-JChart-Forecast-Cache": cache,
         },
       },

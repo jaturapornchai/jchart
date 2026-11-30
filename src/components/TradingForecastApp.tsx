@@ -89,19 +89,29 @@ import {
 } from "@/lib/workspaceState";
 
 const TF_LABELS: Record<KlineInterval, string> = { "15m": "15m", "1h": "1H", "4h": "4H", "1d": "1D" };
-const REFRESH_MS = 30_000;
-const SYMBOLS_REFRESH_MS = 60_000;
+const REFRESH_MS = 10_000;
+const SYMBOLS_REFRESH_MS = 15_000;
 const SYMBOLS_CACHE_KEY = "jc_symbols_cache_v2";
 const SYMBOLS_CLIENT_MAX_AGE_MS = 1_800_000;
-const SYMBOLS_CLIENT_MIN_GAP_MS = 15_000;
+const SYMBOLS_CLIENT_MIN_GAP_MS = 5_000;
 const SCANNER_COL_STORAGE_KEY = "jc_col_pct_v1_market_scanner_8col";
 const MAX_CLIENT_KLINE_CACHE = 32;
 const CLIENT_KLINE_FRESH_MS: Record<KlineInterval, number> = {
-  "15m": 20_000,
-  "1h": 40_000,
-  "4h": 75_000,
-  "1d": 150_000,
+  "15m": 8_000,
+  "1h": 12_000,
+  "4h": 20_000,
+  "1d": 30_000,
 };
+const BKK_HMS_FMT = new Intl.DateTimeFormat("th-TH", {
+  timeZone: "Asia/Bangkok",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: false,
+});
+function formatBkkHms(ms = Date.now()): string {
+  return BKK_HMS_FMT.format(new Date(ms));
+}
 const KLINE_HISTORY_LIMIT = 1500;
 const HISTORY_PAGE_LIMIT = 1500;
 const MAX_LOADED_CANDLES = 50_000;
@@ -523,12 +533,12 @@ export function TradingForecastApp() {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerQuery, setPickerQuery] = useState("");
   const [cacheTag, setCacheTag] = useState<string>("CACHE");
+  const [lastSyncLabel, setLastSyncLabel] = useState<string | null>(null);
   const [perfTier, setPerfTier] = useState<PerfTier>("balanced");
   const [liveFps, setLiveFps] = useState<number | null>(null);
   const perfTierRef = useRef<PerfTier>("balanced");
 
   const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [hasMoreHistory, setHasMoreHistory] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -764,6 +774,7 @@ export function TradingForecastApp() {
       });
       if (res.status === 304) {
         symbolsFetchedAtRef.current = Date.now();
+        setLastSyncLabel(formatBkkHms(symbolsFetchedAtRef.current));
         try {
           const raw = window.localStorage.getItem(SYMBOLS_CACHE_KEY);
           if (raw) {
@@ -787,6 +798,7 @@ export function TradingForecastApp() {
         const storedAt = Date.now();
         symbolsEtagRef.current = etag;
         symbolsFetchedAtRef.current = storedAt;
+        setLastSyncLabel(formatBkkHms(storedAt));
         setSymbols(json.symbols);
         const payload = JSON.stringify({ updatedAt: storedAt, etag, symbols: json.symbols });
         try {
@@ -830,7 +842,16 @@ export function TradingForecastApp() {
     const id = window.setInterval(() => {
       if (document.visibilityState === "visible") void fetchSymbols(false);
     }, SYMBOLS_REFRESH_MS);
-    return () => window.clearInterval(id);
+    const onWake = () => {
+      if (document.visibilityState === "visible") void fetchSymbols(false);
+    };
+    window.addEventListener("focus", onWake);
+    document.addEventListener("visibilitychange", onWake);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener("focus", onWake);
+      document.removeEventListener("visibilitychange", onWake);
+    };
   }, [fetchSymbols]);
 
   // Close symbol picker popover when clicking outside
@@ -1962,7 +1983,6 @@ export function TradingForecastApp() {
           inflightRef.current = null;
           return;
         }
-        setRefreshing(true);
       } else {
         hasMoreHistoryRef.current = true;
         setHasMoreHistory(true);
@@ -1976,8 +1996,6 @@ export function TradingForecastApp() {
         setBoCount(0);
         setLatestBo(null);
       }
-    } else {
-      setRefreshing(true);
     }
 
     const gen = sessionGenRef.current;
@@ -2051,6 +2069,7 @@ export function TradingForecastApp() {
         }
       }
       renderChartBundle(candles, prevLen, newBars, resetZoom && !usedClientInstant, symbol, interval, serverForecast);
+      setLastSyncLabel(formatBkkHms());
     } catch {
       if (!ac.signal.aborted && resetZoom && !usedClientInstant) {
         setError(`ดึงแท่งเทียน ${symbol} (${TF_LABELS[interval]}) จากเซิร์ฟเวอร์ข้อมูลตลาดไม่สำเร็จ`);
@@ -2059,7 +2078,6 @@ export function TradingForecastApp() {
       if (inflightRef.current === ac) {
         inflightRef.current = null;
         setLoading(false);
-        setRefreshing(false);
       }
     }
   }, [symbol, interval, renderChartBundle, putClientCache]);
@@ -2070,8 +2088,15 @@ export function TradingForecastApp() {
     const id = window.setInterval(() => {
       if (document.visibilityState === "visible") void fetchKlines(false, false);
     }, REFRESH_MS);
+    const onWake = () => {
+      if (document.visibilityState === "visible") void fetchKlines(false, false);
+    };
+    window.addEventListener("focus", onWake);
+    document.addEventListener("visibilitychange", onWake);
     return () => {
       window.clearInterval(id);
+      window.removeEventListener("focus", onWake);
+      document.removeEventListener("visibilitychange", onWake);
       inflightRef.current?.abort();
       olderAbortRef.current?.abort();
       forecastAbortRef.current?.abort();
@@ -2111,6 +2136,15 @@ export function TradingForecastApp() {
   const handleToggleFavorite = useCallback((sym: string) => {
     setFavorites((prev) => toggleFavoriteSymbol(prev, sym));
   }, []);
+
+  const handleScannerSortChange = useCallback((k: ScannerSortKey, d: SortDir) => {
+    setScannerSortBy(k);
+    setScannerSortDir(d);
+  }, []);
+
+  const handleScannerRefresh = useCallback(() => {
+    void fetchSymbols(false);
+  }, [fetchSymbols]);
 
   const handleResetWorkspace = useCallback(() => {
     const def = createDefaultWorkspaceState();
@@ -2413,15 +2447,12 @@ export function TradingForecastApp() {
           onScannerQueryChange={setScannerQuery}
           sortBy={scannerSortBy}
           sortDir={scannerSortDir}
-          onSortChange={(k, d) => {
-            setScannerSortBy(k);
-            setScannerSortDir(d);
-          }}
+          onSortChange={handleScannerSortChange}
           favorites={favorites}
           onToggleFavorite={handleToggleFavorite}
           recent={recent}
           onSelectSymbol={handleSelectSymbol}
-          onRefreshSymbols={() => void fetchSymbols(false)}
+          onRefreshSymbols={handleScannerRefresh}
         />
       </DockPanelFrame>
     );
@@ -2727,10 +2758,10 @@ export function TradingForecastApp() {
 
           <span
             className="jc-live-tag"
-            title={`ระบบแคชความเร็วสูง + ปรับความลื่นไหลตามเครื่องอัตโนมัติ (${PERF_PROFILES[perfTier].labelTh}${liveFps ? ` · ${liveFps} FPS` : ""})`}
+            title={`ระบบแคชความเร็วสูง (${cacheTag}) + ซิงก์ข้อมูลล่าสุดอัตโนมัติ + ปรับความลื่นไหลตามเครื่อง (${PERF_PROFILES[perfTier].labelTh}${liveFps ? ` · ${liveFps} FPS` : ""})`}
           >
             <span className="beacon" aria-hidden="true" />
-            {cacheTag === "MISS" || cacheTag === "LIVE" ? "ข้อมูลสด · ซิงก์ใหม่" : "ข้อมูลสด · แคชไว"}
+            {lastSyncLabel ? `ข้อมูลสด · ${lastSyncLabel}` : "ข้อมูลสด · อัตโนมัติ"}
           </span>
         </div>
 
@@ -2782,18 +2813,6 @@ export function TradingForecastApp() {
             title={`ซูมดูแท่งเทียนทั้งหมด ${barCount || KLINE_HISTORY_LIMIT} แท่ง`}
           >
             ดูทั้งหมด
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm btn-top"
-            onClick={() => {
-              void fetchKlines(false, true);
-              void fetchSymbols(true);
-            }}
-            disabled={loading}
-            title="ดึงแท่งเทียนล่าสุดทันที (ข้ามแคช)"
-          >
-            <span className={refreshing ? "spin-once" : undefined} aria-hidden="true">↻</span> รีเฟรช
           </button>
           <button
             type="button"
@@ -2871,9 +2890,13 @@ export function TradingForecastApp() {
                     <span>{c}</span>
                     {tfLabel && <small className="coin-pill-tf">{tfLabel}</small>}
                     {ticker && (
-                      <small className={`coin-pill-chg num ${ticker.priceChangePercent >= 0 ? "pos" : "neg"}`}>
-                        {ticker.priceChangePercent >= 0 ? "+" : ""}{ticker.priceChangePercent.toFixed(1)}%
-                      </small>
+                      <AnimatedPrice
+                        value={ticker.priceChangePercent}
+                        format={(v) => `${v >= 0 ? "+" : ""}${v.toFixed(1)}%`}
+                        className={`coin-pill-chg num ${ticker.priceChangePercent >= 0 ? "pos" : "neg"}`}
+                        flashClassName="is-small"
+                        duration={320}
+                      />
                     )}
                   </button>
                 </div>
@@ -3039,8 +3062,33 @@ export function TradingForecastApp() {
                   <span>เปิด <b className="mono">{formatChartPrice(activeBar.open, precision)}</b></span>
                   <span>สูง <b className="mono">{formatChartPrice(activeBar.high, precision)}</b></span>
                   <span>ต่ำ <b className="mono">{formatChartPrice(activeBar.low, precision)}</b></span>
-                  <span>ปิด <b className={`mono ${activeBar.pct >= 0 ? "pos" : "neg"}`}>{formatChartPrice(activeBar.close, precision)}</b></span>
-                  <span className={`mono ${activeBar.pct >= 0 ? "pos" : "neg"}`}>{pctStr}</span>
+                  <span>
+                    ปิด{" "}
+                    {!hoverBar ? (
+                      <AnimatedPrice
+                        value={activeBar.close}
+                        format={(v) => formatChartPrice(v, precision)}
+                        className={`mono ${activeBar.pct >= 0 ? "pos" : "neg"}`}
+                        flashClassName="is-small"
+                        duration={300}
+                      />
+                    ) : (
+                      <b className={`mono ${activeBar.pct >= 0 ? "pos" : "neg"}`}>
+                        {formatChartPrice(activeBar.close, precision)}
+                      </b>
+                    )}
+                  </span>
+                  {!hoverBar ? (
+                    <AnimatedPrice
+                      value={activeBar.pct}
+                      format={(v) => `${v >= 0 ? "+" : ""}${v.toFixed(2)}%`}
+                      className={`mono ${activeBar.pct >= 0 ? "pos" : "neg"}`}
+                      flashClassName="is-small"
+                      duration={300}
+                    />
+                  ) : (
+                    <span className={`mono ${activeBar.pct >= 0 ? "pos" : "neg"}`}>{pctStr}</span>
+                  )}
                   <span>วอลุ่ม <b className="mono">{formatVolume(activeBar.volume)}</b></span>
                 </div>
                 <div className="hud-row hud-inds">

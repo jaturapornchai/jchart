@@ -6,7 +6,7 @@ import {
   type ClickHouseSymbolTicker,
 } from "./clickhouse.ts";
 
-export const SYMBOLS_FRESH_TTL_MS = 45_000;
+export const SYMBOLS_FRESH_TTL_MS = 12_000;
 export const SYMBOLS_STALE_TTL_MS = 600_000;
 
 export interface SymbolsSnapshot {

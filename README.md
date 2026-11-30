@@ -58,6 +58,7 @@
 ![JChart Quick Coin Switcher and Picker](assets/screenshots/06-quick-switcher-picker.png)
 
 - แถบสลับเหรียญด่วนสลับโหมด **`★ โปรด`**, **`🕒 ล่าสุด`** และ **`🔥 ยอดนิยม (วอลุ่มสูงสุด)`** พร้อมปุ่มค้นหาด่วนบนแถบหัวกราฟ
+- **ซิงก์ข้อมูลล่าสุดอัตโนมัติ + แอนิเมชันตัวเลขทุกจุด**: ดึงกราฟทุก 10 วินาทีและอัปเดตตลาดเหรียญทุก 15 วินาที (+ ซิงก์ทันทีเมื่อสลับกลับมาที่แท็บ) โดยไม่ต้องกดปุ่มรีเฟรช พร้อมแอนิเมชันตัวเลขและแถบสีขึ้น-ลงทุกจุด (Top Bar, Live HUD, Quick Coin Pills, แผงพยากรณ์ 4 โมเดล/Backtest และเซลล์ที่เปลี่ยนในตารางตลาด 769 เหรียญ) และใช้ `React.memo` ป้องกันการ Re-render เกินจำเป็นเวลาเลื่อนเมาส์บนกราฟ
 - **Auto Adaptive Performance Engine (`src/lib/perfTier.ts`)**: ตรวจจับสเปกเครื่อง (`hardwareConcurrency`, `deviceMemory`, `prefers-reduced-motion`, `saveData`) และวัด FPS จริงแบบมี Hysteresis ปรับโหมดระหว่าง **`high`** (`ลื่นไหลสูงสุด`), **`balanced`** (`สมดุลอัตโนมัติ`) และ **`eco`** (`ลื่นพิเศษ/ลด Blur-Glow`) พร้อม `requestAnimationFrame` Coalescing ลดภาระ CPU บนเครื่องทุกระดับ
 
 ---
@@ -69,7 +70,7 @@
 ```mermaid
 flowchart LR
   CH[("ClickHouse\naltcoin.ohlcv (15m Base)")] -->|"SQL Aggregate 15m/1H/4H/1D"| WARM["Server Pre-Warmer\n(instrumentation.ts + serverPrewarm.ts)"]
-  WARM -->|"อุ่นทุก 40 วินาที"| KCACHE[("Shared KlineLruCache\n240 Series + SWR + Sub-Slice")]
+  WARM -->|"อุ่นทุก 15 วินาที"| KCACHE[("Shared KlineLruCache\n240 Series + SWR + Sub-Slice")]
   WARM -->|"สแกน 769+ เหรียญ"| SCACHE[("Shared SymbolsSnapshot\nSWR + Coalescing")]
   KCACHE -->|"รวมแท่ง 1500 บาร์"| FCACHE[("Shared ForecastLruCache\n360 Ensemble + Backtest Memo")]
 
@@ -103,13 +104,13 @@ flowchart TD
 
 | ประเภทข้อมูล | Fresh TTL (ตอบทันที `HIT`) | Stale TTL (`STALE` + รีเฟรชเบื้องหลัง) | หมายเหตุ |
 | :--- | :---: | :---: | :--- |
-| แท่งล่าสุด **`15m`** | 25 วินาที | 3 นาที | รองรับคำขอเล็กกว่าด้วย Sub-Slice Fast-Path (`SLICE`) |
-| แท่งล่าสุด **`1h`** | 45 วินาที | 5 นาที | อุ่นล่วงหน้าสำหรับ 8 เหรียญยอดนิยมทุก 40 วินาที |
-| แท่งล่าสุด **`4h`** | 90 วินาที | 10 นาที | อุ่นล่วงหน้าสำหรับเหรียญหลัก |
-| แท่งล่าสุด **`1d`** | 3 นาที | 15 นาที | — |
+| แท่งล่าสุด **`15m`** | 10 วินาที | 3 นาที | รองรับคำขอเล็กกว่าด้วย Sub-Slice Fast-Path (`SLICE`) |
+| แท่งล่าสุด **`1h`** | 15 วินาที | 5 นาที | อุ่นล่วงหน้าสำหรับ 8 เหรียญยอดนิยมทุก 15 วินาที |
+| แท่งล่าสุด **`4h`** | 25 วินาที | 10 นาที | อุ่นล่วงหน้าสำหรับเหรียญหลัก |
+| แท่งล่าสุด **`1d`** | 40 วินาที | 15 นาที | — |
 | ข้อมูลอดีต **`before=<ts>`** | 30 นาที | 2 ชั่วโมง | แท่งอดีตไม่เปลี่ยนแปลง (`public, s-maxage=3600`) |
 | ผลพยากรณ์ **`ForecastLruCache`** | ตลอดอายุ `(barTime, close)` เดิม | Backtest แยกคีย์ตาม `closedTime` | ราคา Tick ปัจจุบันขยับก็ไม่คำนวณ Backtest 16 รอบซ้ำ |
-| รายชื่อตลาด **`/api/symbols`** | 45 วินาที | 10 นาที | Pre-serialized JSON + `ETag`/`304 Not Modified` + Client `localStorage` SWR (30 นาที) |
+| รายชื่อตลาด **`/api/symbols`** | 12 วินาที | 10 นาที | Pre-serialized JSON + `ETag`/`304 Not Modified` + Client `localStorage` SWR (30 นาที) |
 
 ---
 

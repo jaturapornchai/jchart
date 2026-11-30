@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, type CSSProperties } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { ForecastResult } from "@/lib/forecast";
 import {
   bkkCrosshairTime,
@@ -78,7 +78,7 @@ function formatCompactPx(px: number): string {
   return px.toFixed(7);
 }
 
-export function ForecastBody({
+export const ForecastBody = memo(function ForecastBody({
   precision,
   forecast,
 }: {
@@ -158,24 +158,36 @@ export function ForecastBody({
             <div className="fc-band-grid">
               <div className="fc-band-cell">
                 <span>กรอบล่าง (P10)</span>
-                <b className="neg">{formatChartPrice(forecast.lowerP10, precision)}</b>
-                <small className="neg">
-                  {fmtPct(((forecast.lowerP10 - forecast.anchorPrice) / forecast.anchorPrice) * 100)}
-                </small>
+                <AnimatedPrice value={forecast.lowerP10} format={fmtPx} className="neg num" flashClassName="is-small" duration={360} />
+                <AnimatedPrice
+                  value={((forecast.lowerP10 - forecast.anchorPrice) / forecast.anchorPrice) * 100}
+                  format={fmtPct}
+                  className="neg num"
+                  flashClassName="is-small"
+                  duration={360}
+                />
               </div>
               <div className="fc-band-cell">
                 <span>เป้าหมายกลาง</span>
-                <b className="gold">{formatChartPrice(forecast.targetPrice, precision)}</b>
-                <small className={forecast.expectedChangePct >= 0 ? "pos" : "neg"}>
-                  {fmtPct(forecast.expectedChangePct)}
-                </small>
+                <AnimatedPrice value={forecast.targetPrice} format={fmtPx} className="gold num" flashClassName="is-small" duration={360} />
+                <AnimatedPrice
+                  value={forecast.expectedChangePct}
+                  format={fmtPct}
+                  className={`${forecast.expectedChangePct >= 0 ? "pos" : "neg"} num`}
+                  flashClassName="is-small"
+                  duration={360}
+                />
               </div>
               <div className="fc-band-cell">
                 <span>กรอบบน (P90)</span>
-                <b className="pos">{formatChartPrice(forecast.upperP90, precision)}</b>
-                <small className="pos">
-                  {fmtPct(((forecast.upperP90 - forecast.anchorPrice) / forecast.anchorPrice) * 100)}
-                </small>
+                <AnimatedPrice value={forecast.upperP90} format={fmtPx} className="pos num" flashClassName="is-small" duration={360} />
+                <AnimatedPrice
+                  value={((forecast.upperP90 - forecast.anchorPrice) / forecast.anchorPrice) * 100}
+                  format={fmtPct}
+                  className="pos num"
+                  flashClassName="is-small"
+                  duration={360}
+                />
               </div>
             </div>
           </section>
@@ -192,11 +204,19 @@ export function ForecastBody({
                     <span className="fc-model-w">{m.weightPct}%</span>
                   </span>
                   <span className="fc-model-px">
-                    {m.available ? formatChartPrice(m.targetPrice, precision) : "ไม่พอ"}
+                    {m.available ? (
+                      <AnimatedPrice value={m.targetPrice} format={fmtPx} className="num" flashClassName="is-small" duration={360} />
+                    ) : (
+                      "ไม่พอ"
+                    )}
                   </span>
                   <span className="fc-model-sub">{m.detailTh}</span>
                   <span className={`fc-model-chg ${m.changePct >= 0 ? "pos" : "neg"}`}>
-                    {m.available ? fmtPct(m.changePct) : "-"}
+                    {m.available ? (
+                      <AnimatedPrice value={m.changePct} format={fmtPct} className="num" flashClassName="is-small" duration={360} />
+                    ) : (
+                      "-"
+                    )}
                   </span>
                   <span className="fc-model-bar">
                     <WeightBar pct={m.weightPct} maxPct={maxWeight} index={i} />
@@ -217,7 +237,13 @@ export function ForecastBody({
               <div className="fc-bt-grid">
                 <div className="fc-bt-cell">
                   <span>ทายทิศทางถูก</span>
-                  <b className={bt.directionHitRate >= 52 ? "pos" : "neg"}>{bt.directionHitRate.toFixed(1)}%</b>
+                  <AnimatedPrice
+                    value={bt.directionHitRate}
+                    format={(v) => `${v.toFixed(1)}%`}
+                    className={`${bt.directionHitRate >= 52 ? "pos" : "neg"} num`}
+                    flashClassName="is-small"
+                    duration={360}
+                  />
                   <AccuracyGauge
                     pct={bt.directionHitRate}
                     markerPct={52}
@@ -227,7 +253,13 @@ export function ForecastBody({
                 </div>
                 <div className="fc-bt-cell">
                   <span>ราคาเข้ากรอบ P10–P90</span>
-                  <b>{bt.bandCoverage80Pct.toFixed(1)}%</b>
+                  <AnimatedPrice
+                    value={bt.bandCoverage80Pct}
+                    format={(v) => `${v.toFixed(1)}%`}
+                    className="num"
+                    flashClassName="is-small"
+                    duration={360}
+                  />
                   <AccuracyGauge
                     pct={bt.bandCoverage80Pct}
                     markerPct={80}
@@ -237,7 +269,13 @@ export function ForecastBody({
                 </div>
                 <div className="fc-bt-cell">
                   <span>คลาดเคลื่อนเฉลี่ย</span>
-                  <b>{bt.mapePct.toFixed(2)}%</b>
+                  <AnimatedPrice
+                    value={bt.mapePct}
+                    format={(v) => `${v.toFixed(2)}%`}
+                    className="num"
+                    flashClassName="is-small"
+                    duration={360}
+                  />
                   <AccuracyGauge
                     pct={(bt.mapePct / mapeScale) * 100}
                     markerPct={(bt.naiveMapePct / mapeScale) * 100}
@@ -247,7 +285,13 @@ export function ForecastBody({
                 </div>
                 <div className="fc-bt-cell">
                   <span>เทียบราคาคงเดิม</span>
-                  <b className={bt.mapePct <= bt.naiveMapePct ? "pos" : "dim"}>{bt.naiveMapePct.toFixed(2)}%</b>
+                  <AnimatedPrice
+                    value={bt.naiveMapePct}
+                    format={(v) => `${v.toFixed(2)}%`}
+                    className={`${bt.mapePct <= bt.naiveMapePct ? "pos" : "dim"} num`}
+                    flashClassName="is-small"
+                    duration={360}
+                  />
                   <AccuracyGauge pct={(bt.naiveMapePct / mapeScale) * 100} tone="flat" index={3} />
                 </div>
               </div>
@@ -285,9 +329,9 @@ export function ForecastBody({
       )}
     </div>
   );
-}
+});
 
-export function MarketScannerBody({
+export const MarketScannerBody = memo(function MarketScannerBody({
   symbol,
   symbols,
   symbolsLoading,
@@ -320,6 +364,41 @@ export function MarketScannerBody({
   onSelectSymbol: (sym: string) => void;
   onRefreshSymbols: () => void;
 }) {
+  const prevTickMapRef = useRef<Map<string, { lastPrice: number; change1hPct: number; priceChangePercent: number }>>(new Map());
+  const [tickPulse, setTickPulse] = useState<{
+    gen: number;
+    diffs: Map<string, { px?: "up" | "down"; c1h?: "up" | "down"; c24h?: "up" | "down" }>;
+  }>({ gen: 0, diffs: new Map() });
+
+  useEffect(() => {
+    if (symbols.length === 0) return;
+    const prevMap = prevTickMapRef.current;
+    const diffs = new Map<string, { px?: "up" | "down"; c1h?: "up" | "down"; c24h?: "up" | "down" }>();
+    const nextMap = new Map<string, { lastPrice: number; change1hPct: number; priceChangePercent: number }>();
+
+    for (const s of symbols) {
+      nextMap.set(s.symbol, {
+        lastPrice: s.lastPrice,
+        change1hPct: s.change1hPct,
+        priceChangePercent: s.priceChangePercent,
+      });
+      const prev = prevMap.get(s.symbol);
+      if (!prev) continue;
+      const d: { px?: "up" | "down"; c1h?: "up" | "down"; c24h?: "up" | "down" } = {};
+      if (s.lastPrice !== prev.lastPrice) d.px = s.lastPrice > prev.lastPrice ? "up" : "down";
+      if (s.change1hPct !== prev.change1hPct) d.c1h = s.change1hPct > prev.change1hPct ? "up" : "down";
+      if (s.priceChangePercent !== prev.priceChangePercent) {
+        d.c24h = s.priceChangePercent > prev.priceChangePercent ? "up" : "down";
+      }
+      if (d.px || d.c1h || d.c24h) diffs.set(s.symbol, d);
+    }
+
+    prevTickMapRef.current = nextMap;
+    if (diffs.size > 0) {
+      setTickPulse((cur) => ({ gen: cur.gen + 1, diffs }));
+    }
+  }, [symbols]);
+
   const colResize = useResizableColumns({
     storageKey: "market_scanner_8col",
     columns: COL_DEFS,
@@ -485,6 +564,7 @@ export function MarketScannerBody({
                 const buyCls = item.buyRatioPct >= 52 ? "pos" : item.buyRatioPct <= 48 ? "neg" : "dim";
                 const isFav = favSet.has(item.symbol);
                 const heat = Math.min(1, Math.max(0.08, Math.abs(item.adviceScore) / 100));
+                const td = tickPulse.diffs.get(item.symbol);
                 return (
                   <tr
                     key={item.symbol}
@@ -517,9 +597,30 @@ export function MarketScannerBody({
                         <span className="sc-coin-name">{item.coin}</span>
                       </span>
                     </td>
-                    <td>{formatCompactPx(item.lastPrice)}</td>
-                    <td className={item.change1hPct >= 0 ? "pos" : "neg"}>{fmtShortPct(item.change1hPct)}</td>
-                    <td className={item.priceChangePercent >= 0 ? "pos" : "neg"}>{fmtShortPct(item.priceChangePercent)}</td>
+                    <td>
+                      <span
+                        key={td?.px ? `px-${tickPulse.gen}-${td.px}` : "px"}
+                        className={td?.px ? `sc-tick sc-tick-${td.px}` : undefined}
+                      >
+                        {formatCompactPx(item.lastPrice)}
+                      </span>
+                    </td>
+                    <td className={item.change1hPct >= 0 ? "pos" : "neg"}>
+                      <span
+                        key={td?.c1h ? `c1h-${tickPulse.gen}-${td.c1h}` : "c1h"}
+                        className={td?.c1h ? `sc-tick sc-tick-${td.c1h}` : undefined}
+                      >
+                        {fmtShortPct(item.change1hPct)}
+                      </span>
+                    </td>
+                    <td className={item.priceChangePercent >= 0 ? "pos" : "neg"}>
+                      <span
+                        key={td?.c24h ? `c24h-${tickPulse.gen}-${td.c24h}` : "c24h"}
+                        className={td?.c24h ? `sc-tick sc-tick-${td.c24h}` : undefined}
+                      >
+                        {fmtShortPct(item.priceChangePercent)}
+                      </span>
+                    </td>
                     <td className="dim">{item.range24hPct.toFixed(1)}%</td>
                     <td>{formatVolume(item.quoteVolume)}</td>
                     <td className={buyCls}>{item.buyRatioPct.toFixed(0)}%</td>
@@ -535,4 +636,4 @@ export function MarketScannerBody({
       </div>
     </div>
   );
-}
+});

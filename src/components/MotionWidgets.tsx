@@ -17,6 +17,11 @@ function prefersReduced(): boolean {
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
+function isEcoPerf(): boolean {
+  if (typeof document === "undefined") return false;
+  return document.documentElement.dataset.perf === "eco";
+}
+
 function clampPct(v: number): number {
   if (!Number.isFinite(v)) return 0;
   return Math.max(0, Math.min(100, v));
@@ -101,7 +106,7 @@ export function AnimatedPrice({
     window.clearTimeout(flashTimerRef.current);
     flashTimerRef.current = window.setTimeout(() => wrap.classList.remove("is-up", "is-down"), 900);
 
-    if (prefersReduced()) {
+    if (prefersReduced() || isEcoPerf()) {
       settle();
       return;
     }
@@ -169,7 +174,13 @@ export function ConfidenceRing({
         />
       </svg>
       <span className="fc-ring-mid">
-        <b className="num">{Math.round(pct)}</b>
+        <AnimatedPrice
+          value={Math.round(pct)}
+          format={(v) => String(Math.round(v))}
+          className="num"
+          flashClassName="is-small"
+          duration={360}
+        />
         <small>/100</small>
       </span>
       <span className="fc-ring-cap">{caption}</span>

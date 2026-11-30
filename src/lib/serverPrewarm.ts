@@ -13,7 +13,7 @@ const WARM_TARGETS: readonly { symbol: string; interval: KlineInterval }[] = [
   { symbol: "ETHUSDT", interval: "4h" },
 ];
 
-const PREWARM_INTERVAL_MS = 40_000;
+const PREWARM_INTERVAL_MS = 15_000;
 const STAGGER_MS = 150;
 
 const globalPrewarmStore = globalThis as typeof globalThis & {

@@ -27,13 +27,13 @@ export function getKlineCacheTtl(interval: KlineInterval, hasBefore: boolean): K
   }
   switch (interval) {
     case "15m":
-      return { freshMs: 25_000, staleMs: 180_000 };
+      return { freshMs: 10_000, staleMs: 180_000 };
     case "1h":
-      return { freshMs: 45_000, staleMs: 300_000 };
+      return { freshMs: 15_000, staleMs: 300_000 };
     case "4h":
-      return { freshMs: 90_000, staleMs: 600_000 };
+      return { freshMs: 25_000, staleMs: 600_000 };
     case "1d":
-      return { freshMs: 180_000, staleMs: 900_000 };
+      return { freshMs: 40_000, staleMs: 900_000 };
   }
 }
 
