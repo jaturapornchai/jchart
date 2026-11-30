@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
   CandlestickSeries,
   ColorType,
@@ -441,6 +441,13 @@ function chartThemeOptions(mode: ThemeMode) {
     localization: {
       timeFormatter: (time: Time) => (typeof time === "number" ? bkkCrosshairTime(time) : ""),
     },
+    kineticScroll: { mouse: true, touch: true },
+    handleScroll: {
+      mouseWheel: true,
+      pressedMouseMove: true,
+      horzTouchDrag: true,
+      vertTouchDrag: false,
+    },
   };
 }
 
@@ -483,6 +490,166 @@ interface ClientKlineEntry {
   hasMore: boolean;
   fetchedAt: number;
 }
+
+interface ChartHudProps {
+  latest: HudBar | null;
+  latestDiv: RsiDivergence | null;
+  latestBo: BreakoutSignal | null;
+  precision: number;
+  forecastAnchorPrice: number | null;
+  showLrc: boolean;
+  showEma921: boolean;
+  showEma2050: boolean;
+  showRsi: boolean;
+  showRsiDiv: boolean;
+  showBreakout: boolean;
+  hudUpdaterRef: RefObject<((bar: HudBar | null, fc: ForecastPoint | null) => void) | null>;
+}
+
+const ChartHud = memo(function ChartHud({
+  latest,
+  latestDiv,
+  latestBo,
+  precision,
+  forecastAnchorPrice,
+  showLrc,
+  showEma921,
+  showEma2050,
+  showRsi,
+  showRsiDiv,
+  showBreakout,
+  hudUpdaterRef,
+}: ChartHudProps) {
+  const [hoverBar, setHoverBar] = useState<HudBar | null>(null);
+  const [hoverForecast, setHoverForecast] = useState<ForecastPoint | null>(null);
+
+  useEffect(() => {
+    hudUpdaterRef.current = (bar, fc) => {
+      setHoverBar(bar);
+      setHoverForecast(fc);
+    };
+    return () => {
+      hudUpdaterRef.current = null;
+    };
+  }, [hudUpdaterRef]);
+
+  const activeBar = hoverBar ?? latest;
+  // Pin latest Divergence & Breakout/Breakdown signals so moving the crosshair never hides/changes them
+  const activeDiv = latestDiv;
+  const activeBo = latestBo;
+  const pctStr = activeBar ? `${activeBar.pct >= 0 ? "+" : ""}${activeBar.pct.toFixed(2)}%` : "";
+  const rsiCls =
+    activeBar?.rsi14 !== null && activeBar?.rsi14 !== undefined
+      ? activeBar.rsi14 >= 70
+        ? "neg"
+        : activeBar.rsi14 <= 30
+          ? "pos"
+          : ""
+      : "";
+  const fcHoverPct =
+    hoverForecast && forecastAnchorPrice && forecastAnchorPrice > 0
+      ? ((hoverForecast.median - forecastAnchorPrice) / forecastAnchorPrice) * 100
+      : 0;
+
+  if (hoverForecast) {
+    return (
+      <div className="chart-hud" aria-live="off">
+        <div className="hud-row">
+          <span className="hud-fc-tag">พยากรณ์ +{hoverForecast.step} แท่ง</span>
+          <span className="hud-t">{bkkCrosshairTime(hoverForecast.time)}</span>
+          <span>เป้ากลาง <b className="gold mono">{formatChartPrice(hoverForecast.median, precision)}</b></span>
+          <span className={`mono ${fcHoverPct >= 0 ? "pos" : "neg"}`}>
+            {fcHoverPct >= 0 ? "+" : ""}{fcHoverPct.toFixed(2)}%
+          </span>
+        </div>
+        <div className="hud-row hud-inds">
+          <span>P25–P75: <b>{formatChartPrice(hoverForecast.p25, precision)} – {formatChartPrice(hoverForecast.p75, precision)}</b></span>
+          <span>P10–P90: <b>{formatChartPrice(hoverForecast.p10, precision)} – {formatChartPrice(hoverForecast.p90, precision)}</b></span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!activeBar) return null;
+
+  return (
+    <div className="chart-hud" aria-live="off">
+      <div className="hud-row">
+        <span className="hud-t">{bkkCrosshairTime(activeBar.time)}</span>
+        <span>เปิด <b className="mono">{formatChartPrice(activeBar.open, precision)}</b></span>
+        <span>สูง <b className="mono">{formatChartPrice(activeBar.high, precision)}</b></span>
+        <span>ต่ำ <b className="mono">{formatChartPrice(activeBar.low, precision)}</b></span>
+        <span>
+          ปิด{" "}
+          {!hoverBar ? (
+            <AnimatedPrice
+              value={activeBar.close}
+              format={(v) => formatChartPrice(v, precision)}
+              className={`mono ${activeBar.pct >= 0 ? "pos" : "neg"}`}
+              flashClassName="is-small"
+              duration={300}
+            />
+          ) : (
+            <b className={`mono ${activeBar.pct >= 0 ? "pos" : "neg"}`}>
+              {formatChartPrice(activeBar.close, precision)}
+            </b>
+          )}
+        </span>
+        {!hoverBar ? (
+          <AnimatedPrice
+            value={activeBar.pct}
+            format={(v) => `${v >= 0 ? "+" : ""}${v.toFixed(2)}%`}
+            className={`mono ${activeBar.pct >= 0 ? "pos" : "neg"}`}
+            flashClassName="is-small"
+            duration={300}
+          />
+        ) : (
+          <span className={`mono ${activeBar.pct >= 0 ? "pos" : "neg"}`}>{pctStr}</span>
+        )}
+        <span>วอลุ่ม <b className="mono">{formatVolume(activeBar.volume)}</b></span>
+      </div>
+      <div className="hud-row hud-inds">
+        {showLrc && activeBar.lrcMid !== null && (
+          <>
+            <span className="hud-lrc-up">LRCบน <b>{formatChartPrice(activeBar.lrcUpper, precision)}</b></span>
+            <span className="hud-lrc-mid">LRCกลาง <b>{formatChartPrice(activeBar.lrcMid, precision)}</b></span>
+            <span className="hud-lrc-lo">LRCล่าง <b>{formatChartPrice(activeBar.lrcLower, precision)}</b></span>
+          </>
+        )}
+        {showEma921 && (
+          <>
+            <span className="hud-ema9">EMA9 <b>{formatChartPrice(activeBar.ema9, precision)}</b></span>
+            <span className="hud-ema21">EMA21 <b>{formatChartPrice(activeBar.ema21, precision)}</b></span>
+          </>
+        )}
+        {showEma2050 && (
+          <>
+            <span className="hud-ema20">EMA20 <b>{formatChartPrice(activeBar.ema20, precision)}</b></span>
+            <span className="hud-sma50">SMA50 <b>{formatChartPrice(activeBar.sma50, precision)}</b></span>
+          </>
+        )}
+        {showRsi && (
+          <span className={`hud-rsi ${rsiCls}`}>
+            RSI(14) <b>{activeBar.rsi14 !== null ? activeBar.rsi14.toFixed(1) : "-"}</b>
+          </span>
+        )}
+        {showRsiDiv && activeDiv && (
+          <span className="gold" title={`สัญญาณล่าสุดเมื่อ ${bkkCrosshairTime(activeDiv.endTime)}`}>
+            ล่าสุด: {activeDiv.labelTh}
+          </span>
+        )}
+        {showBreakout && activeBo && (
+          <span
+            className={`hud-bo ${activeBo.kind === "breakout" ? "is-bo" : "is-bd"}`}
+            title={`สัญญาณล่าสุดเมื่อ ${bkkCrosshairTime(activeBo.time)}`}
+          >
+            {activeBo.kind === "breakout" ? "▲" : "▼"} ล่าสุด: {activeBo.labelTh} (วอลุ่ม {activeBo.volRatio.toFixed(1)} เท่า)
+          </span>
+        )}
+      </div>
+    </div>
+  );
+});
 
 export function TradingForecastApp() {
   const initialDefaults = useMemo(() => createDefaultWorkspaceState(), []);
@@ -543,8 +710,6 @@ export function TradingForecastApp() {
   const [hasMoreHistory, setHasMoreHistory] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [latest, setLatest] = useState<HudBar | null>(null);
-  const [hoverBar, setHoverBar] = useState<HudBar | null>(null);
-  const [hoverForecast, setHoverForecast] = useState<ForecastPoint | null>(null);
   const [precision, setPrecision] = useState(2);
   const [divCount, setDivCount] = useState(0);
   const [boCount, setBoCount] = useState(0);
@@ -554,8 +719,12 @@ export function TradingForecastApp() {
   const [forecast, setForecast] = useState<ForecastResult | null>(null);
 
   const workspaceRef = useRef<HTMLDivElement>(null);
+  const chartColRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const pickerWrapRef = useRef<HTMLDivElement>(null);
+  const isPanningRef = useRef(false);
+  const pendingLoadOlderRef = useRef(false);
+  const hudUpdaterRef = useRef<((bar: HudBar | null, fc: ForecastPoint | null) => void) | null>(null);
   const refs = useRef<ChartRefs | null>(null);
   const dataRef = useRef<ComputedData | null>(null);
   const forecastRef = useRef<ForecastResult | null>(null);
@@ -1338,30 +1507,90 @@ export function TradingForecastApp() {
     let crosshairRaf: number | null = null;
     let pendingCrosshairTime: number | null = null;
     let lastCrosshairFlush = 0;
+    let viewIdleHandle: number | null = null;
+
+    const cancelScheduledViewSave = () => {
+      if (viewSaveTimerRef.current !== null) {
+        window.clearTimeout(viewSaveTimerRef.current);
+        viewSaveTimerRef.current = null;
+      }
+      if (viewIdleHandle !== null && typeof window.cancelIdleCallback === "function") {
+        window.cancelIdleCallback(viewIdleHandle);
+        viewIdleHandle = null;
+      }
+    };
+
+    const scheduleViewSave = (nextView: SavedChartView | null) => {
+      if (!nextView) return;
+      cancelScheduledViewSave();
+      viewSaveTimerRef.current = window.setTimeout(() => {
+        viewSaveTimerRef.current = null;
+        const persist = () => {
+          viewIdleHandle = null;
+          try {
+            const cur = loadWorkspaceState();
+            saveWorkspaceState({ ...cur, chartView: nextView, updatedAt: Date.now() });
+          } catch {
+            /* ignore */
+          }
+        };
+        if (typeof window.requestIdleCallback === "function") {
+          viewIdleHandle = window.requestIdleCallback(persist, { timeout: 1200 });
+        } else {
+          persist();
+        }
+      }, 500);
+    };
 
     const flushCrosshair = () => {
       crosshairRaf = null;
       const t = pendingCrosshairTime;
       if (t === null) {
-        setHoverBar(null);
-        setHoverForecast(null);
+        hudUpdaterRef.current?.(null, null);
         return;
       }
       const histBar = dataRef.current?.byTime.get(t) ?? null;
       if (histBar) {
-        setHoverBar(histBar);
-        setHoverForecast(null);
+        hudUpdaterRef.current?.(histBar, null);
       } else {
-        setHoverBar(null);
-        setHoverForecast(forecastByTimeRef.current.get(t) ?? null);
+        hudUpdaterRef.current?.(null, forecastByTimeRef.current.get(t) ?? null);
       }
     };
+
+    const onStageMouseDown = (ev: MouseEvent) => {
+      if (ev.button !== 0 || isPanningRef.current) return;
+      isPanningRef.current = true;
+      chartColRef.current?.classList.add("is-panning");
+      cancelScheduledViewSave();
+      if (crosshairRaf !== null) {
+        window.cancelAnimationFrame(crosshairRaf);
+        crosshairRaf = null;
+      }
+    };
+
+    const onWindowMouseUp = () => {
+      if (!isPanningRef.current) return;
+      isPanningRef.current = false;
+      chartColRef.current?.classList.remove("is-panning");
+      flushCrosshair();
+      scheduleViewSave(savedChartViewRef.current);
+      if (pendingLoadOlderRef.current) {
+        pendingLoadOlderRef.current = false;
+        void loadOlderRef.current();
+      }
+    };
+
+    el.addEventListener("mousedown", onStageMouseDown, { capture: true });
+    window.addEventListener("mouseup", onWindowMouseUp);
+    window.addEventListener("blur", onWindowMouseUp);
 
     chart.subscribeCrosshairMove((param) => {
       const t = typeof param.time === "number" ? param.time : null;
       if (t === hoverTimeRef.current) return;
       hoverTimeRef.current = t;
       pendingCrosshairTime = t;
+      // Pause React HUD updates completely during mouse-down drag pan
+      if (isPanningRef.current) return;
       const throttleMs = PERF_PROFILES[perfTierRef.current].crosshairThrottleMs;
       if (throttleMs <= 0) {
         if (crosshairRaf !== null) return;
@@ -1391,7 +1620,11 @@ export function TradingForecastApp() {
         && !loadingRef.current
         && (dataRef.current?.candles.length ?? 0) > 0
       ) {
-        void loadOlderRef.current();
+        if (isPanningRef.current) {
+          pendingLoadOlderRef.current = true;
+        } else {
+          void loadOlderRef.current();
+        }
       }
     });
 
@@ -1407,15 +1640,8 @@ export function TradingForecastApp() {
         to,
       };
       savedChartViewRef.current = nextView;
-      if (viewSaveTimerRef.current !== null) window.clearTimeout(viewSaveTimerRef.current);
-      viewSaveTimerRef.current = window.setTimeout(() => {
-        try {
-          const cur = loadWorkspaceState();
-          saveWorkspaceState({ ...cur, chartView: nextView, updatedAt: Date.now() });
-        } catch {
-          /* ignore */
-        }
-      }, 400);
+      if (isPanningRef.current) return;
+      scheduleViewSave(nextView);
     });
 
     const fitSize = () => {
@@ -1462,8 +1688,14 @@ export function TradingForecastApp() {
     ro.observe(el);
 
     return () => {
+      isPanningRef.current = false;
+      pendingLoadOlderRef.current = false;
+      chartColRef.current?.classList.remove("is-panning");
+      el.removeEventListener("mousedown", onStageMouseDown, { capture: true });
+      window.removeEventListener("mouseup", onWindowMouseUp);
+      window.removeEventListener("blur", onWindowMouseUp);
       el.removeEventListener("mouseup", onStageMouseUp);
-      if (viewSaveTimerRef.current !== null) window.clearTimeout(viewSaveTimerRef.current);
+      cancelScheduledViewSave();
       if (crosshairRaf !== null) window.cancelAnimationFrame(crosshairRaf);
       window.cancelAnimationFrame(raf);
       ro.disconnect();
@@ -1549,7 +1781,7 @@ export function TradingForecastApp() {
     dataRef.current = computed;
     setLatest(computed.latest);
     if (hoverTimeRef.current !== null) {
-      setHoverBar(computed.byTime.get(hoverTimeRef.current) ?? null);
+      hudUpdaterRef.current?.(computed.byTime.get(hoverTimeRef.current) ?? null, null);
     }
     if (r) {
       r.lrcUpper.setData(computed.lrcUpper);
@@ -1962,8 +2194,7 @@ export function TradingForecastApp() {
       loadingOlderRef.current = false;
       setLoadingOlder(false);
       setError(null);
-      setHoverBar(null);
-      setHoverForecast(null);
+      hudUpdaterRef.current?.(null, null);
       hoverTimeRef.current = null;
 
       if (cachedClient && cachedClient.candles.length > 0) {
@@ -2377,25 +2608,6 @@ export function TradingForecastApp() {
     if (!q) return pool.slice(0, 35);
     return pool.filter((s) => s.coin.includes(q) || s.symbol.includes(q)).slice(0, 45);
   }, [symbols, pickerFilter, favSet, recent, pickerQuery]);
-
-  const activeBar = hoverBar ?? latest;
-  // Pin latest Divergence & Breakout/Breakdown signals so moving the crosshair never hides/changes them
-  const activeDiv = latestDiv;
-  const activeBo = latestBo;
-  const pctStr = activeBar ? `${activeBar.pct >= 0 ? "+" : ""}${activeBar.pct.toFixed(2)}%` : "";
-  const rsiCls =
-    activeBar?.rsi14 !== null && activeBar?.rsi14 !== undefined
-      ? activeBar.rsi14 >= 70
-        ? "neg"
-        : activeBar.rsi14 <= 30
-          ? "pos"
-          : ""
-      : "";
-
-  const fcHoverPct =
-    hoverForecast && forecast
-      ? ((hoverForecast.median - forecast.anchorPrice) / forecast.anchorPrice) * 100
-      : 0;
 
   const liveTone: MotionTone = latest ? (latest.pct > 0 ? "up" : latest.pct < 0 ? "down" : "flat") : "flat";
   const fmtTopPx = (v: number) => formatChartPrice(v, precision);
@@ -3039,99 +3251,21 @@ export function TradingForecastApp() {
         <div className="jc-ws-mid">
           {renderSideSlot("left", leftPanels)}
 
-          <div className="jc-chart-col">
-            {hoverForecast ? (
-              <div className="chart-hud" aria-live="off">
-                <div className="hud-row">
-                  <span className="hud-fc-tag">พยากรณ์ +{hoverForecast.step} แท่ง</span>
-                  <span className="hud-t">{bkkCrosshairTime(hoverForecast.time)}</span>
-                  <span>เป้ากลาง <b className="gold mono">{formatChartPrice(hoverForecast.median, precision)}</b></span>
-                  <span className={`mono ${fcHoverPct >= 0 ? "pos" : "neg"}`}>
-                    {fcHoverPct >= 0 ? "+" : ""}{fcHoverPct.toFixed(2)}%
-                  </span>
-                </div>
-                <div className="hud-row hud-inds">
-                  <span>P25–P75: <b>{formatChartPrice(hoverForecast.p25, precision)} – {formatChartPrice(hoverForecast.p75, precision)}</b></span>
-                  <span>P10–P90: <b>{formatChartPrice(hoverForecast.p10, precision)} – {formatChartPrice(hoverForecast.p90, precision)}</b></span>
-                </div>
-              </div>
-            ) : activeBar ? (
-              <div className="chart-hud" aria-live="off">
-                <div className="hud-row">
-                  <span className="hud-t">{bkkCrosshairTime(activeBar.time)}</span>
-                  <span>เปิด <b className="mono">{formatChartPrice(activeBar.open, precision)}</b></span>
-                  <span>สูง <b className="mono">{formatChartPrice(activeBar.high, precision)}</b></span>
-                  <span>ต่ำ <b className="mono">{formatChartPrice(activeBar.low, precision)}</b></span>
-                  <span>
-                    ปิด{" "}
-                    {!hoverBar ? (
-                      <AnimatedPrice
-                        value={activeBar.close}
-                        format={(v) => formatChartPrice(v, precision)}
-                        className={`mono ${activeBar.pct >= 0 ? "pos" : "neg"}`}
-                        flashClassName="is-small"
-                        duration={300}
-                      />
-                    ) : (
-                      <b className={`mono ${activeBar.pct >= 0 ? "pos" : "neg"}`}>
-                        {formatChartPrice(activeBar.close, precision)}
-                      </b>
-                    )}
-                  </span>
-                  {!hoverBar ? (
-                    <AnimatedPrice
-                      value={activeBar.pct}
-                      format={(v) => `${v >= 0 ? "+" : ""}${v.toFixed(2)}%`}
-                      className={`mono ${activeBar.pct >= 0 ? "pos" : "neg"}`}
-                      flashClassName="is-small"
-                      duration={300}
-                    />
-                  ) : (
-                    <span className={`mono ${activeBar.pct >= 0 ? "pos" : "neg"}`}>{pctStr}</span>
-                  )}
-                  <span>วอลุ่ม <b className="mono">{formatVolume(activeBar.volume)}</b></span>
-                </div>
-                <div className="hud-row hud-inds">
-                  {showLrc && activeBar.lrcMid !== null && (
-                    <>
-                      <span className="hud-lrc-up">LRCบน <b>{formatChartPrice(activeBar.lrcUpper, precision)}</b></span>
-                      <span className="hud-lrc-mid">LRCกลาง <b>{formatChartPrice(activeBar.lrcMid, precision)}</b></span>
-                      <span className="hud-lrc-lo">LRCล่าง <b>{formatChartPrice(activeBar.lrcLower, precision)}</b></span>
-                    </>
-                  )}
-                  {showEma921 && (
-                    <>
-                      <span className="hud-ema9">EMA9 <b>{formatChartPrice(activeBar.ema9, precision)}</b></span>
-                      <span className="hud-ema21">EMA21 <b>{formatChartPrice(activeBar.ema21, precision)}</b></span>
-                    </>
-                  )}
-                  {showEma2050 && (
-                    <>
-                      <span className="hud-ema20">EMA20 <b>{formatChartPrice(activeBar.ema20, precision)}</b></span>
-                      <span className="hud-sma50">SMA50 <b>{formatChartPrice(activeBar.sma50, precision)}</b></span>
-                    </>
-                  )}
-                  {showRsi && (
-                    <span className={`hud-rsi ${rsiCls}`}>
-                      RSI(14) <b>{activeBar.rsi14 !== null ? activeBar.rsi14.toFixed(1) : "-"}</b>
-                    </span>
-                  )}
-                  {showRsiDiv && activeDiv && (
-                    <span className="gold" title={`สัญญาณล่าสุดเมื่อ ${bkkCrosshairTime(activeDiv.endTime)}`}>
-                      ล่าสุด: {activeDiv.labelTh}
-                    </span>
-                  )}
-                  {showBreakout && activeBo && (
-                    <span
-                      className={`hud-bo ${activeBo.kind === "breakout" ? "is-bo" : "is-bd"}`}
-                      title={`สัญญาณล่าสุดเมื่อ ${bkkCrosshairTime(activeBo.time)}`}
-                    >
-                      {activeBo.kind === "breakout" ? "▲" : "▼"} ล่าสุด: {activeBo.labelTh} (วอลุ่ม {activeBo.volRatio.toFixed(1)} เท่า)
-                    </span>
-                  )}
-                </div>
-              </div>
-            ) : null}
+          <div className="jc-chart-col" ref={chartColRef}>
+            <ChartHud
+              latest={latest}
+              latestDiv={latestDiv}
+              latestBo={latestBo}
+              precision={precision}
+              forecastAnchorPrice={forecast?.anchorPrice ?? null}
+              showLrc={showLrc}
+              showEma921={showEma921}
+              showEma2050={showEma2050}
+              showRsi={showRsi}
+              showRsiDiv={showRsiDiv}
+              showBreakout={showBreakout}
+              hudUpdaterRef={hudUpdaterRef}
+            />
 
             <div ref={stageRef} className="jc-stage" />
 
