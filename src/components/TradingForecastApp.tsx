@@ -91,7 +91,9 @@ import {
 const TF_LABELS: Record<KlineInterval, string> = { "15m": "15m", "1h": "1H", "4h": "4H", "1d": "1D" };
 const REFRESH_MS = 30_000;
 const SYMBOLS_REFRESH_MS = 60_000;
-const SYMBOLS_SESSION_KEY = "jc_symbols_cache_v1";
+const SYMBOLS_CACHE_KEY = "jc_symbols_cache_v2";
+const SYMBOLS_CLIENT_MAX_AGE_MS = 1_800_000;
+const SYMBOLS_CLIENT_MIN_GAP_MS = 15_000;
 const SCANNER_COL_STORAGE_KEY = "jc_col_pct_v1_market_scanner_8col";
 const MAX_CLIENT_KLINE_CACHE = 32;
 const CLIENT_KLINE_FRESH_MS: Record<KlineInterval, number> = {
@@ -514,6 +516,10 @@ export function TradingForecastApp() {
 
   const [symbols, setSymbols] = useState<SymbolTickerItem[]>([]);
   const [symbolsLoading, setSymbolsLoading] = useState(true);
+  const symbolsCountRef = useRef(0);
+  symbolsCountRef.current = symbols.length;
+  const symbolsEtagRef = useRef<string | null>(null);
+  const symbolsFetchedAtRef = useRef<number>(0);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerQuery, setPickerQuery] = useState("");
   const [cacheTag, setCacheTag] = useState<string>("CACHE");
@@ -735,22 +741,62 @@ export function TradingForecastApp() {
     });
   }, []);
 
-  // Fetch symbol directory with instant session cache hydration + SWR
+  // Fetch symbol directory with instant localStorage SWR + ETag 304 + min-gap throttle
   const fetchSymbols = useCallback(async (forceFresh = false) => {
+    const now = Date.now();
+    if (
+      !forceFresh
+      && symbolsCountRef.current > 0
+      && symbolsFetchedAtRef.current > 0
+      && now - symbolsFetchedAtRef.current < SYMBOLS_CLIENT_MIN_GAP_MS
+    ) {
+      return;
+    }
     try {
       const url = forceFresh ? "/api/symbols?fresh=1" : "/api/symbols";
-      const res = await fetch(url, { cache: "no-store" });
+      const headers: Record<string, string> = {};
+      if (!forceFresh && symbolsEtagRef.current) {
+        headers["If-None-Match"] = symbolsEtagRef.current;
+      }
+      const res = await fetch(url, {
+        cache: forceFresh ? "no-store" : "default",
+        headers,
+      });
+      if (res.status === 304) {
+        symbolsFetchedAtRef.current = Date.now();
+        try {
+          const raw = window.localStorage.getItem(SYMBOLS_CACHE_KEY);
+          if (raw) {
+            const cur = JSON.parse(raw) as { symbols?: SymbolTickerItem[]; etag?: string | null };
+            if (Array.isArray(cur.symbols)) {
+              window.localStorage.setItem(
+                SYMBOLS_CACHE_KEY,
+                JSON.stringify({ updatedAt: symbolsFetchedAtRef.current, etag: symbolsEtagRef.current, symbols: cur.symbols }),
+              );
+            }
+          }
+        } catch {
+          /* ignore quota */
+        }
+        return;
+      }
       if (!res.ok) return;
       const json = (await res.json()) as { symbols?: SymbolTickerItem[] };
       if (Array.isArray(json.symbols)) {
+        const etag = res.headers.get("ETag");
+        const storedAt = Date.now();
+        symbolsEtagRef.current = etag;
+        symbolsFetchedAtRef.current = storedAt;
         setSymbols(json.symbols);
+        const payload = JSON.stringify({ updatedAt: storedAt, etag, symbols: json.symbols });
         try {
-          window.sessionStorage.setItem(
-            SYMBOLS_SESSION_KEY,
-            JSON.stringify({ updatedAt: Date.now(), symbols: json.symbols }),
-          );
+          window.localStorage.setItem(SYMBOLS_CACHE_KEY, payload);
         } catch {
-          /* ignore session quota errors */
+          try {
+            window.sessionStorage.setItem(SYMBOLS_CACHE_KEY, payload);
+          } catch {
+            /* ignore storage quota errors */
+          }
         }
       }
     } catch {
@@ -761,11 +807,16 @@ export function TradingForecastApp() {
   }, []);
 
   useEffect(() => {
+    let cachedAge = Infinity;
     try {
-      const raw = window.sessionStorage.getItem(SYMBOLS_SESSION_KEY);
+      const raw = window.localStorage.getItem(SYMBOLS_CACHE_KEY) ?? window.sessionStorage.getItem(SYMBOLS_CACHE_KEY);
       if (raw) {
-        const parsed = JSON.parse(raw) as { updatedAt?: number; symbols?: SymbolTickerItem[] };
-        if (Array.isArray(parsed.symbols) && parsed.symbols.length > 0 && Date.now() - (parsed.updatedAt ?? 0) < 180_000) {
+        const parsed = JSON.parse(raw) as { updatedAt?: number; etag?: string | null; symbols?: SymbolTickerItem[] };
+        const age = Date.now() - (parsed.updatedAt ?? 0);
+        if (Array.isArray(parsed.symbols) && parsed.symbols.length > 0 && age >= 0 && age < SYMBOLS_CLIENT_MAX_AGE_MS) {
+          cachedAge = age;
+          symbolsEtagRef.current = typeof parsed.etag === "string" ? parsed.etag : null;
+          symbolsFetchedAtRef.current = parsed.updatedAt ?? 0;
           setSymbols(parsed.symbols);
           setSymbolsLoading(false);
         }
@@ -773,7 +824,9 @@ export function TradingForecastApp() {
     } catch {
       /* ignore */
     }
-    void fetchSymbols(false);
+    if (cachedAge >= SYMBOLS_CLIENT_MIN_GAP_MS) {
+      void fetchSymbols(false);
+    }
     const id = window.setInterval(() => {
       if (document.visibilityState === "visible") void fetchSymbols(false);
     }, SYMBOLS_REFRESH_MS);
@@ -2064,7 +2117,8 @@ export function TradingForecastApp() {
     clearWorkspaceState();
     try {
       window.localStorage.removeItem(SCANNER_COL_STORAGE_KEY);
-      window.sessionStorage.removeItem(SYMBOLS_SESSION_KEY);
+      window.localStorage.removeItem(SYMBOLS_CACHE_KEY);
+      window.sessionStorage.removeItem(SYMBOLS_CACHE_KEY);
     } catch {
       /* ignore */
     }

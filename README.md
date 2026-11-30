@@ -109,7 +109,7 @@ flowchart TD
 | แท่งล่าสุด **`1d`** | 3 นาที | 15 นาที | — |
 | ข้อมูลอดีต **`before=<ts>`** | 30 นาที | 2 ชั่วโมง | แท่งอดีตไม่เปลี่ยนแปลง (`public, s-maxage=3600`) |
 | ผลพยากรณ์ **`ForecastLruCache`** | ตลอดอายุ `(barTime, close)` เดิม | Backtest แยกคีย์ตาม `closedTime` | ราคา Tick ปัจจุบันขยับก็ไม่คำนวณ Backtest 16 รอบซ้ำ |
-| รายชื่อตลาด **`/api/symbols`** | 45 วินาที | 5 นาที | Single-flight Query + Fallback Stale เมื่อต้นทางช้า |
+| รายชื่อตลาด **`/api/symbols`** | 45 วินาที | 10 นาที | Pre-serialized JSON + `ETag`/`304 Not Modified` + Client `localStorage` SWR (30 นาที) |
 
 ---
 

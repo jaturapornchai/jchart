@@ -3,14 +3,52 @@ import {
   refreshSymbols,
   SYMBOLS_FRESH_TTL_MS,
   SYMBOLS_STALE_TTL_MS,
+  type SymbolsSnapshot,
 } from "@/lib/symbolsFeed";
 
 export const dynamic = "force-dynamic";
 const NO_STORE = { "Cache-Control": "no-store" };
 
+function respondSnapshot(
+  req: Request,
+  snap: SymbolsSnapshot,
+  cacheStatus: "HIT" | "STALE" | "MISS" | "BYPASS",
+  ageSec: number,
+  fresh: boolean,
+): Response {
+  const ifNoneMatch = req.headers.get("if-none-match")?.trim() ?? "";
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json; charset=utf-8",
+    ETag: snap.etag,
+    "Cache-Control": fresh
+      ? "no-store"
+      : "public, max-age=20, s-maxage=30, stale-while-revalidate=120",
+    "X-JChart-Cache": cacheStatus,
+    "X-JChart-Cache-Age": String(ageSec),
+  };
+
+  if (!fresh && ifNoneMatch && ifNoneMatch === snap.etag) {
+    return new Response(null, { status: 304, headers });
+  }
+
+  const body =
+    cacheStatus === "HIT"
+      ? snap.jsonHit
+      : cacheStatus === "STALE"
+        ? snap.jsonStale
+        : JSON.stringify({
+            updatedAt: snap.updatedAt,
+            source: snap.source,
+            symbols: snap.symbols,
+            cache: cacheStatus,
+          });
+
+  return new Response(body, { status: 200, headers });
+}
+
 /**
  * GET /api/symbols?fresh=1
- * Returns active USDT-margined Perpetual pairs sorted by 24h quote volume, backed by shared SWR cache.
+ * Returns active USDT-margined Perpetual pairs using pre-serialized SWR JSON + ETag 304 for high concurrency.
  */
 export async function GET(req: Request) {
   const sp = new URL(req.url).searchParams;
@@ -20,51 +58,23 @@ export async function GET(req: Request) {
 
   if (!fresh && cached) {
     const ageMs = Math.max(0, now - cached.updatedAt);
+    const ageSec = Math.round(ageMs / 1000);
     if (ageMs < SYMBOLS_FRESH_TTL_MS) {
-      return Response.json(
-        { ...cached, cache: "HIT" },
-        {
-          headers: {
-            "Cache-Control": "public, max-age=20, s-maxage=30, stale-while-revalidate=120",
-            "X-JChart-Cache": "HIT",
-            "X-JChart-Cache-Age": String(Math.round(ageMs / 1000)),
-          },
-        },
-      );
+      return respondSnapshot(req, cached, "HIT", ageSec, false);
     }
     if (ageMs < SYMBOLS_STALE_TTL_MS) {
       void refreshSymbols().catch(() => {});
-      return Response.json(
-        { ...cached, cache: "STALE" },
-        {
-          headers: {
-            "Cache-Control": "public, max-age=15, s-maxage=20, stale-while-revalidate=120",
-            "X-JChart-Cache": "STALE",
-            "X-JChart-Cache-Age": String(Math.round(ageMs / 1000)),
-          },
-        },
-      );
+      return respondSnapshot(req, cached, "STALE", ageSec, false);
     }
   }
 
   try {
     const data = await refreshSymbols();
-    return Response.json(
-      { ...data, cache: fresh ? "BYPASS" : "MISS" },
-      {
-        headers: {
-          "Cache-Control": fresh ? "no-store" : "public, max-age=20, s-maxage=30, stale-while-revalidate=120",
-          "X-JChart-Cache": fresh ? "BYPASS" : "MISS",
-          "X-JChart-Cache-Age": "0",
-        },
-      },
-    );
+    return respondSnapshot(req, data, fresh ? "BYPASS" : "MISS", 0, fresh);
   } catch (e) {
     if (cached) {
-      return Response.json(
-        { ...cached, cache: "STALE" },
-        { headers: { "Cache-Control": "no-store", "X-JChart-Cache": "STALE" } },
-      );
+      const ageSec = Math.round(Math.max(0, now - cached.updatedAt) / 1000);
+      return respondSnapshot(req, cached, "STALE", ageSec, false);
     }
     const msg = e instanceof Error ? e.message : "query_error";
     console.error("Market symbols query failed:", msg);
