@@ -1,6 +1,6 @@
 import {
   getBulkFundingSnapshot,
-  getSymbolDerivatives,
+  getSymbolDerivativesWithTier,
 } from "@/lib/derivativesFeed";
 import { normalizeSymbol } from "@/lib/indicators";
 
@@ -17,7 +17,7 @@ export async function GET(req: Request) {
 
   if (sp.get("bulk") === "1") {
     try {
-      const { snapshot, cacheStatus } = await getBulkFundingSnapshot({ force: fresh });
+      const { snapshot, cacheStatus, tier } = await getBulkFundingSnapshot({ force: fresh });
       const items = Array.from(snapshot.entries.values()).map((e) => ({
         symbol: e.symbol,
         fundingRatePct: e.fundingRatePct,
@@ -41,6 +41,7 @@ export async function GET(req: Request) {
               ? "no-store"
               : "public, max-age=10, s-maxage=15, stale-while-revalidate=60",
             "X-JChart-Cache": fresh ? "BYPASS" : cacheStatus,
+            "X-JChart-Cache-Tier": fresh ? "BYPASS" : tier,
           },
         },
       );
@@ -55,12 +56,13 @@ export async function GET(req: Request) {
   }
 
   try {
-    const data = await getSymbolDerivatives(symbol, { force: fresh });
+    const { data, tier } = await getSymbolDerivativesWithTier(symbol, { force: fresh });
     return Response.json(data, {
       headers: {
         "Cache-Control": fresh
           ? "no-store"
           : "public, max-age=10, s-maxage=20, stale-while-revalidate=40",
+        "X-JChart-Cache-Tier": fresh ? "BYPASS" : tier,
       },
     });
   } catch {

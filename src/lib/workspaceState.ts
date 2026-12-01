@@ -1,6 +1,15 @@
+import {
+  DEFAULT_CHART_SYNC,
+  getChartLayoutPreset,
+  MAX_CHART_SLOTS,
+  type ChartSlotState,
+  type ChartSyncOptions,
+} from "./chartLayouts.ts";
 import { FIBO_LOOKBACK_OPTIONS, type FiboLookbackSetting } from "./fibonacci.ts";
 import { FORECAST_HORIZONS, type ForecastHorizon } from "./forecast.ts";
 import { KLINE_INTERVALS, LRC_LENGTH_OPTIONS, type KlineInterval, type LrcLengthSetting } from "./indicators.ts";
+
+export { DEFAULT_CHART_SYNC, type ChartSlotState, type ChartSyncOptions };
 
 export interface SavedFiboAnchor {
   startTime: number;
@@ -136,6 +145,9 @@ export interface WorkspaceState {
   favorites: string[];
   recent: RecentCoinEntry[];
   chartView: SavedChartView | null;
+  chartLayoutId: string;
+  chartSync: ChartSyncOptions;
+  chartSlots: ChartSlotState[];
   updatedAt: number;
 }
 
@@ -217,6 +229,9 @@ export function createDefaultWorkspaceState(): WorkspaceState {
     favorites: [...DEFAULT_FAVORITES],
     recent: [],
     chartView: null,
+    chartLayoutId: "1",
+    chartSync: { ...DEFAULT_CHART_SYNC },
+    chartSlots: [],
     updatedAt: 0,
   };
 }
@@ -512,6 +527,43 @@ export function parseWorkspaceState(raw: string | null | undefined): WorkspaceSt
     }
   }
 
+  const chartLayoutId =
+    typeof obj.chartLayoutId === "string"
+      ? getChartLayoutPreset(obj.chartLayoutId).id
+      : def.chartLayoutId;
+
+  const rawSync =
+    obj.chartSync && typeof obj.chartSync === "object" && !Array.isArray(obj.chartSync)
+      ? (obj.chartSync as Record<string, unknown>)
+      : null;
+  const chartSync: ChartSyncOptions = {
+    symbol: asBool(rawSync?.symbol, DEFAULT_CHART_SYNC.symbol),
+    interval: asBool(rawSync?.interval, DEFAULT_CHART_SYNC.interval),
+    crosshair: asBool(rawSync?.crosshair, DEFAULT_CHART_SYNC.crosshair),
+    time: asBool(rawSync?.time, DEFAULT_CHART_SYNC.time),
+    dateRange: asBool(rawSync?.dateRange, DEFAULT_CHART_SYNC.dateRange),
+  };
+
+  const chartSlots: ChartSlotState[] = [];
+  if (Array.isArray(obj.chartSlots)) {
+    const usedSlotIds = new Set<number>();
+    for (const item of obj.chartSlots) {
+      if (chartSlots.length >= MAX_CHART_SLOTS) break;
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const s = item as Record<string, unknown>;
+      const sym = normalizeSymbol(s.symbol);
+      if (!sym) continue;
+      const tf = isValidInterval(s.interval) ? s.interval : def.interval;
+      let id =
+        typeof s.id === "number" && Number.isInteger(s.id) && s.id >= 0 && !usedSlotIds.has(s.id)
+          ? s.id
+          : chartSlots.length;
+      while (usedSlotIds.has(id)) id++;
+      usedSlotIds.add(id);
+      chartSlots.push({ id, symbol: sym, interval: tf });
+    }
+  }
+
   const updatedAt =
     typeof obj.updatedAt === "number" && Number.isFinite(obj.updatedAt) && obj.updatedAt >= 0
       ? Math.round(obj.updatedAt)
@@ -557,6 +609,9 @@ export function parseWorkspaceState(raw: string | null | undefined): WorkspaceSt
     favorites,
     recent,
     chartView,
+    chartLayoutId,
+    chartSync,
+    chartSlots,
     updatedAt,
   };
 }

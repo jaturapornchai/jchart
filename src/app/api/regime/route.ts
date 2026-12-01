@@ -7,6 +7,7 @@ import {
 } from "@/lib/clickhouse";
 import { computeMarketRegime, type MarketRegimeSnapshot } from "@/lib/derivativesFeed";
 import { applyLivePriceToCandles, getCachedLiveTickerSnapshot } from "@/lib/liveTickerOverlay";
+import { getSharedRedisCache } from "@/lib/redisCache";
 import { getCachedSymbolsSnapshot, refreshSymbols } from "@/lib/symbolsFeed";
 
 export const dynamic = "force-dynamic";
@@ -14,6 +15,8 @@ const NO_STORE = { "Cache-Control": "no-store" };
 
 const REGIME_FRESH_TTL_MS = 30_000;
 const REGIME_STALE_TTL_MS = 300_000;
+const REGIME_REDIS_KEY = "jc:regime:v1";
+const REGIME_REDIS_TTL_SEC = 300;
 
 interface RegimeCacheEntry {
   updatedAt: number;
@@ -64,6 +67,7 @@ async function computeAndCacheRegime(): Promise<RegimeCacheEntry> {
       regime,
     };
     globalRegimeStore.__jcRegimeCache = entry;
+    void getSharedRedisCache().setJson(REGIME_REDIS_KEY, entry, REGIME_REDIS_TTL_SEC).catch(() => {});
     return entry;
   })();
 
@@ -83,7 +87,20 @@ export async function GET(req: Request) {
   const sp = new URL(req.url).searchParams;
   const fresh = sp.get("fresh") === "1";
   const now = Date.now();
-  const cached = globalRegimeStore.__jcRegimeCache ?? null;
+  let cached = globalRegimeStore.__jcRegimeCache ?? null;
+  let cachedTier: "L1" | "L2-REDIS" = "L1";
+
+  // L1 miss (or L1 expired past the stale window): try the shared Redis copy before recomputing.
+  if (!fresh && (!cached || now - cached.updatedAt >= REGIME_STALE_TTL_MS)) {
+    const l2 = await getSharedRedisCache().getJson<RegimeCacheEntry>(REGIME_REDIS_KEY);
+    if (l2 && typeof l2.updatedAt === "number" && l2.regime && now - l2.updatedAt < REGIME_STALE_TTL_MS) {
+      if (!cached || l2.updatedAt > cached.updatedAt) {
+        globalRegimeStore.__jcRegimeCache = l2;
+        cached = l2;
+        cachedTier = "L2-REDIS";
+      }
+    }
+  }
 
   if (!fresh && cached) {
     const ageMs = Math.max(0, now - cached.updatedAt);
@@ -96,6 +113,7 @@ export async function GET(req: Request) {
             "Cache-Control": "public, max-age=15, s-maxage=30, stale-while-revalidate=60",
             "X-JChart-Cache": "HIT",
             "X-JChart-Cache-Age": String(ageSec),
+            "X-JChart-Cache-Tier": cachedTier,
           },
         },
       );
@@ -109,6 +127,7 @@ export async function GET(req: Request) {
             "Cache-Control": "public, max-age=10, s-maxage=30, stale-while-revalidate=60",
             "X-JChart-Cache": "STALE",
             "X-JChart-Cache-Age": String(ageSec),
+            "X-JChart-Cache-Tier": cachedTier,
           },
         },
       );
@@ -126,6 +145,7 @@ export async function GET(req: Request) {
             : "public, max-age=15, s-maxage=30, stale-while-revalidate=60",
           "X-JChart-Cache": fresh ? "BYPASS" : "MISS",
           "X-JChart-Cache-Age": "0",
+          "X-JChart-Cache-Tier": fresh ? "BYPASS" : "ORIGIN",
         },
       },
     );
@@ -139,6 +159,7 @@ export async function GET(req: Request) {
             "Cache-Control": "public, max-age=5, s-maxage=15, stale-while-revalidate=60",
             "X-JChart-Cache": "STALE",
             "X-JChart-Cache-Age": String(ageSec),
+            "X-JChart-Cache-Tier": cachedTier,
           },
         },
       );

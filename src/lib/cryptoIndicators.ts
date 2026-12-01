@@ -59,6 +59,8 @@ export interface RiskPlanInput {
   marginUsd: number;
 }
 
+export type RiskPlanReasonCode = "invalid_input" | "long_sl" | "long_tp" | "short_sl" | "short_tp" | "zero_risk";
+
 export interface RiskPlanMetrics {
   valid: boolean;
   rr: number;
@@ -68,6 +70,8 @@ export interface RiskPlanMetrics {
   estRiskUsd: number;
   estRewardUsd: number;
   roiTargetPct: number;
+  /** Language-neutral code so the UI can localize the warning (reasonTh kept for Thai/legacy). */
+  reasonCode?: RiskPlanReasonCode;
   reasonTh?: string;
 }
 
@@ -387,7 +391,7 @@ export function calcVolumeProfile(
   };
 }
 
-function invalidRiskPlan(reasonTh: string): RiskPlanMetrics {
+function invalidRiskPlan(reasonCode: RiskPlanReasonCode, reasonTh: string): RiskPlanMetrics {
   return {
     valid: false,
     rr: 0,
@@ -397,6 +401,7 @@ function invalidRiskPlan(reasonTh: string): RiskPlanMetrics {
     estRiskUsd: 0,
     estRewardUsd: 0,
     roiTargetPct: 0,
+    reasonCode,
     reasonTh,
   };
 }
@@ -415,7 +420,7 @@ export function calcRiskPlan(input: RiskPlanInput): RiskPlanMetrics {
     || !Number.isFinite(leverage) || leverage <= 0
     || !Number.isFinite(marginUsd) || marginUsd <= 0
   ) {
-    return invalidRiskPlan("กรุณากรอกราคา เลเวอเรจ และมาร์จิ้นให้มากกว่า 0");
+    return invalidRiskPlan("invalid_input", "กรุณากรอกราคา เลเวอเรจ และมาร์จิ้นให้มากกว่า 0");
   }
 
   const entryD = toScaledDecimal(entry);
@@ -426,17 +431,17 @@ export function calcRiskPlan(input: RiskPlanInput): RiskPlanMetrics {
 
   if (side === "long") {
     if (slD >= entryD) {
-      return invalidRiskPlan("สถานะ Long: จุดตัดขาดทุน (SL) ต้องต่ำกว่าราคาเข้า");
+      return invalidRiskPlan("long_sl", "สถานะ Long: จุดตัดขาดทุน (SL) ต้องต่ำกว่าราคาเข้า");
     }
     if (tpD <= entryD) {
-      return invalidRiskPlan("สถานะ Long: จุดทำกำไร (TP) ต้องสูงกว่าราคาเข้า");
+      return invalidRiskPlan("long_tp", "สถานะ Long: จุดทำกำไร (TP) ต้องสูงกว่าราคาเข้า");
     }
   } else {
     if (slD <= entryD) {
-      return invalidRiskPlan("สถานะ Short: จุดตัดขาดทุน (SL) ต้องสูงกว่าราคาเข้า");
+      return invalidRiskPlan("short_sl", "สถานะ Short: จุดตัดขาดทุน (SL) ต้องสูงกว่าราคาเข้า");
     }
     if (tpD >= entryD) {
-      return invalidRiskPlan("สถานะ Short: จุดทำกำไร (TP) ต้องต่ำกว่าราคาเข้า");
+      return invalidRiskPlan("short_tp", "สถานะ Short: จุดทำกำไร (TP) ต้องต่ำกว่าราคาเข้า");
     }
   }
 
@@ -444,7 +449,7 @@ export function calcRiskPlan(input: RiskPlanInput): RiskPlanMetrics {
   const rewardDistD = tpD > entryD ? tpD - entryD : entryD - tpD;
 
   if (riskDistD === 0n) {
-    return invalidRiskPlan("ระยะความเสี่ยงเป็น 0 ไม่สามารถคำนวณ R:R ได้");
+    return invalidRiskPlan("zero_risk", "ระยะความเสี่ยงเป็น 0 ไม่สามารถคำนวณ R:R ได้");
   }
 
   const rr = divScaled(rewardDistD, riskDistD, 4);

@@ -2,6 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { formatChartPrice } from "@/lib/indicators";
+import type { RiskPlanReasonCode } from "@/lib/cryptoIndicators";
+import type { I18nKey } from "@/lib/i18n";
+import { useI18n } from "@/components/LanguageProvider";
 
 const RISK_POP_POS_KEY = "jc_risk_pop_pos_v1";
 
@@ -33,6 +36,7 @@ export interface RiskPlanMetrics {
   estRiskUsd: number;
   estRewardUsd: number;
   roiTargetPct: number;
+  reasonCode?: RiskPlanReasonCode;
   reasonTh?: string;
 }
 
@@ -113,6 +117,7 @@ export function RiskPlannerPopover({
   onReset,
   onClose,
 }: RiskPlannerPopoverProps) {
+  const { t } = useI18n();
   const valid = metrics.valid;
   const rrTone = !valid ? "" : metrics.rr >= 2 ? "pos" : metrics.rr >= 1.5 ? "gold" : "neg";
 
@@ -214,13 +219,13 @@ export function RiskPlannerPopover({
           : undefined
       }
       role="dialog"
-      aria-label="วางแผนความเสี่ยงและสัดส่วนผลตอบแทน"
+      aria-label={t("rk.aria")}
     >
       <div
         className="jc-risk-head"
         onPointerDown={onHeadPointerDown}
         onDoubleClick={onHeadDoubleClick}
-        title="กดค้างแล้วลากเพื่อย้ายอิสระ · ดับเบิลคลิกคืนตำแหน่งเริ่มต้น"
+        title={t("rk.dragTitle")}
       >
         <span className="jc-risk-title-wrap">
           <svg className="jc-risk-grip" viewBox="0 0 10 14" width="10" height="14" aria-hidden="true">
@@ -231,20 +236,20 @@ export function RiskPlannerPopover({
             <circle cx="2.5" cy="11.5" r="1.2" />
             <circle cx="7.5" cy="11.5" r="1.2" />
           </svg>
-          <span className="jc-risk-title">วางแผนความเสี่ยง (Risk &amp; R:R)</span>
+          <span className="jc-risk-title">{t("rk.title")}</span>
         </span>
         <div className="jc-risk-head-actions">
-          <button type="button" className="btn btn-xs" onClick={onReset} title="รีเซ็ตแผนกลับสู่ค่าตั้งต้น">
-            รีเซ็ต
+          <button type="button" className="btn btn-xs" onClick={onReset} title={t("rk.resetTitle")}>
+            {t("common.reset")}
           </button>
-          <button type="button" className="btn btn-xs" onClick={onClose} aria-label="ปิดหน้าต่างวางแผนความเสี่ยง">
+          <button type="button" className="btn btn-xs" onClick={onClose} aria-label={t("rk.closeAria")}>
             ✕
           </button>
         </div>
       </div>
 
       <div className="jc-risk-controls">
-        <div className="jc-lrc-seg jc-risk-side-seg" role="group" aria-label="ทิศทางสถานะ">
+        <div className="jc-lrc-seg jc-risk-side-seg" role="group" aria-label={t("rk.sideGroup")}>
           <button
             type="button"
             className={`jc-lrc-btn jc-risk-side-btn is-long${plan.side === "long" ? " is-on" : ""}`}
@@ -263,7 +268,7 @@ export function RiskPlannerPopover({
           </button>
         </div>
 
-        <div className="jc-lrc-seg jc-risk-lev-seg" role="group" aria-label="เลเวอเรจ">
+        <div className="jc-lrc-seg jc-risk-lev-seg" role="group" aria-label={t("rk.levGroup")}>
           <span className="jc-lrc-lbl">Lev</span>
           {LEVERAGE_OPTIONS.map((lev) => (
             <button
@@ -282,13 +287,13 @@ export function RiskPlannerPopover({
       <div className="jc-risk-inputs">
         <NumericField
           id="jc-rp-entry"
-          label="ราคาเข้า (Entry)"
+          label={t("rk.entry")}
           value={plan.entry}
           onCommit={(entry) => onChange({ ...plan, entry })}
         />
         <NumericField
           id="jc-rp-margin"
-          label="มาร์จิ้น (USDT)"
+          label={t("rk.margin")}
           value={plan.marginUsd}
           step="10"
           min={1}
@@ -296,21 +301,21 @@ export function RiskPlannerPopover({
         />
         <NumericField
           id="jc-rp-sl"
-          label="ตัดขาดทุน (SL)"
+          label={t("rk.sl")}
           value={plan.stopLoss}
           onCommit={(stopLoss) => onChange({ ...plan, stopLoss })}
         />
         <NumericField
           id="jc-rp-tp"
-          label="ทำกำไร (TP)"
+          label={t("rk.tp")}
           value={plan.takeProfit}
           onCommit={(takeProfit) => onChange({ ...plan, takeProfit })}
         />
       </div>
 
       <div className="jc-risk-rr-row">
-        <span className="jc-risk-rr-lbl">ตั้งเป้าหมาย R:R ด่วน</span>
-        <div className="jc-lrc-seg jc-risk-rr-seg" role="group" aria-label="เลือกสัดส่วนผลตอบแทนต่อความเสี่ยง">
+        <span className="jc-risk-rr-lbl">{t("rk.rrQuick")}</span>
+        <div className="jc-lrc-seg jc-risk-rr-seg" role="group" aria-label={t("rk.rrGroup")}>
           {RR_OPTIONS.map((rr) => {
             const active = valid && Math.abs(metrics.rr - rr) < 0.05;
             return (
@@ -327,9 +332,9 @@ export function RiskPlannerPopover({
         </div>
       </div>
 
-      {!valid && metrics.reasonTh && (
+      {!valid && (metrics.reasonCode || metrics.reasonTh) && (
         <div className="jc-risk-warn" role="alert">
-          {metrics.reasonTh}
+          {metrics.reasonCode ? t(`rk.err.${metrics.reasonCode}` as I18nKey) : metrics.reasonTh}
         </div>
       )}
 
@@ -352,20 +357,20 @@ export function RiskPlannerPopover({
             {valid ? `+${Math.abs(metrics.targetPct).toFixed(2)}%` : "-"}
           </span>
         </div>
-        <div className="jc-risk-metric" title="ราคาบังคับปิดสถานะโดยประมาณ (Isolated)">
-          <span className="jc-risk-mk">ราคาบังคับปิด (Liq)</span>
+        <div className="jc-risk-metric" title={t("rk.liqTitle")}>
+          <span className="jc-risk-mk">{t("rk.liq")}</span>
           <span className="jc-risk-mv num gold">
             {valid && metrics.estLiqPrice > 0 ? formatChartPrice(metrics.estLiqPrice, precision) : "-"}
           </span>
         </div>
         <div className="jc-risk-metric">
-          <span className="jc-risk-mk">เสี่ยง $</span>
+          <span className="jc-risk-mk">{t("rk.risk")}</span>
           <span className="jc-risk-mv num neg">
             {valid ? `-$${metrics.estRiskUsd.toFixed(2)}` : "-"}
           </span>
         </div>
         <div className="jc-risk-metric">
-          <span className="jc-risk-mk">กำไรคาด $</span>
+          <span className="jc-risk-mk">{t("rk.reward")}</span>
           <span className="jc-risk-mv num pos">
             {valid ? `+$${metrics.estRewardUsd.toFixed(2)}` : "-"}
           </span>
@@ -373,7 +378,7 @@ export function RiskPlannerPopover({
       </div>
 
       <div className="jc-risk-foot">
-        ลากเส้น Entry / SL / TP บนกราฟได้โดยตรง · ROI เป้าหมาย{" "}
+        {t("rk.hint")}{" "}
         <span className="num">{valid ? `${metrics.roiTargetPct >= 0 ? "+" : ""}${metrics.roiTargetPct.toFixed(1)}%` : "-"}</span>
       </div>
     </div>

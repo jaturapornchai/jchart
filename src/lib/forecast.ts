@@ -30,6 +30,13 @@ export interface ForecastPoint {
   regime: number;
 }
 
+/** Language-neutral model detail so the UI can localize it (detailTh stays for Thai/legacy cache). */
+export type ForecastModelDetail =
+  | { kind: "analog"; matchCount: number; avgCorrPct: number }
+  | { kind: "holt"; trendPctPerBar: number }
+  | { kind: "lrc"; usedLength: number; r2: number; sigmaPct: number }
+  | { kind: "regime"; mode: "rsiHigh" | "rsiLow" | "bull" | "bear" | "flat"; rsi: number };
+
 export interface ForecastModelSummary {
   key: ForecastModelKey;
   nameTh: string;
@@ -38,6 +45,7 @@ export interface ForecastModelSummary {
   changePct: number;
   available: boolean;
   detailTh: string;
+  detail?: ForecastModelDetail;
 }
 
 export interface AnalogMatch {
@@ -413,7 +421,7 @@ function projectRegimeLog(
   slice: SeriesSlice,
   endLogMid: number,
   horizon: number,
-): { logPath: number[]; labelTh: string } {
+): { logPath: number[]; labelTh: string; mode: "rsiHigh" | "rsiLow" | "bull" | "bear" | "flat"; rsi: number } {
   const { closes, logCloses, endIdx } = slice;
   const anchorLog = logCloses[endIdx];
   const subCloses = closes.slice(Math.max(0, endIdx - 119), endIdx + 1);
@@ -470,7 +478,9 @@ function projectRegimeLog(
             ? `EMA9<EMA21 · RSI ${lastRsi.toFixed(0)}`
             : `สมดุล · RSI ${lastRsi.toFixed(0)}`;
 
-  return { logPath, labelTh };
+  const mode =
+    lastRsi >= 70 ? "rsiHigh" : lastRsi <= 30 ? "rsiLow" : regimeDir > 0.0005 ? "bull" : regimeDir < -0.0005 ? "bear" : "flat";
+  return { logPath, labelTh, mode, rsi: Math.round(lastRsi) };
 }
 
 interface CoreProjection {
@@ -625,6 +635,7 @@ function computeCoreProjection(
       targetPrice: endPt.analog ?? endPt.median,
       changePct: analog.available && endPt.analog !== null ? ((endPt.analog - anchorPrice) / anchorPrice) * 100 : 0,
       available: analog.available,
+      detail: { kind: "analog", matchCount: analog.available ? analog.matchCount : 0, avgCorrPct: analog.available ? Math.round(analog.avgCorr * 100) : 0 },
       detailTh: analog.available
         ? `พบ ${analog.matchCount} ช่วงคล้าย (เฉลี่ย ${(analog.avgCorr * 100).toFixed(0)}%)`
         : "ประวัติคล้ายไม่พอ (<3 ช่วง) กระจายน้ำหนักแล้ว",
@@ -636,6 +647,7 @@ function computeCoreProjection(
       targetPrice: endPt.holt,
       changePct: ((endPt.holt - anchorPrice) / anchorPrice) * 100,
       available: true,
+      detail: { kind: "holt", trendPctPerBar: holt.trendPerBar * 100 },
       detailTh: `ความชันถ่วงน้ำหนัก ${holt.trendPerBar >= 0 ? "+" : ""}${(holt.trendPerBar * 100).toFixed(2)}%/แท่ง`,
     },
     {
@@ -645,6 +657,7 @@ function computeCoreProjection(
       targetPrice: endPt.lrc,
       changePct: ((endPt.lrc - anchorPrice) / anchorPrice) * 100,
       available: true,
+      detail: { kind: "lrc", usedLength: lrc.usedLength, r2: lrc.r2, sigmaPct: lrc.stdDev * 100 },
       detailTh: `L=${lrc.usedLength} · R² = ${lrc.r2.toFixed(2)} · σ = ${(lrc.stdDev * 100).toFixed(2)}%`,
     },
     {
@@ -654,6 +667,7 @@ function computeCoreProjection(
       targetPrice: endPt.regime,
       changePct: ((endPt.regime - anchorPrice) / anchorPrice) * 100,
       available: true,
+      detail: { kind: "regime", mode: regime.mode, rsi: regime.rsi },
       detailTh: regime.labelTh,
     },
   ];

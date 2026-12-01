@@ -30,8 +30,6 @@ import {
   type ForecastResult,
 } from "@/lib/forecast";
 import {
-  bkkCrosshairTime,
-  bkkTickLabel,
   calcEma,
   calcLinRegChannel,
   calcPricePrecision,
@@ -57,6 +55,8 @@ import { ForecastBody, MarketScannerBody, type SymbolTickerItem } from "./Foreca
 import { DockPanelFrame } from "./DockPanelFrame";
 import { AnimatedPrice, BrandEmblem, LiveTelemetry, RadarSweep, SplitFlap, type MotionTone } from "./MotionWidgets";
 import { ThemeToggle } from "./ThemeToggle";
+import { FontSizeControl } from "./FontSizeControl";
+import { FONT_SCALE_EVENT, readDocumentFontScale } from "@/lib/fontScale";
 import {
   CandleCloseCountdown,
   DerivativesStrip,
@@ -105,7 +105,6 @@ import {
   createDefaultWorkspaceState,
   DEFAULT_FAVORITES,
   DEFAULT_PANE_ORDER,
-  formatRelativeTimeTh,
   loadWorkspaceState,
   movePaneInOrder,
   normalizeSymbol,
@@ -130,6 +129,29 @@ import {
   type SortDir,
   type WorkspaceMarket,
 } from "@/lib/workspaceState";
+import {
+  getChartLayoutPreset,
+  ensureChartSlots,
+  swapChartSlots,
+  type ChartSyncOptions,
+  type ChartSlotState,
+} from "@/lib/chartLayouts";
+import { LayoutPresetIcon, LayoutMenuPopover, layoutPresetName } from "./LayoutMenuPopover";
+import { LanguageSwitcher } from "./LanguageSwitcher";
+import { useI18n } from "./LanguageProvider";
+import { formatBkkCrosshair, formatBkkTick, formatRelativeTime, type I18nKey } from "@/lib/i18n";
+import { MultiChartGrid } from "./MultiChartGrid";
+import {
+  calcReplayVisibleRange,
+  replayIntervalMs,
+  createInitialReplayPaper,
+  openReplayPosition,
+  closeReplayPosition,
+  type ReplaySpeed,
+  type ReplayPaperState,
+} from "@/lib/barReplay";
+import { ReplayOverlayPrimitive } from "@/lib/replayOverlayPrimitive";
+import { ReplayBar } from "./ReplayBar";
 
 const TF_LABELS: Record<KlineInterval, string> = { "15m": "15m", "1h": "1H", "4h": "4H", "1d": "1D" };
 const MARKET_LABELS: Record<WorkspaceMarket, string> = { um_futures: "Futures", spot: "Spot", alpha: "Alpha" };
@@ -157,15 +179,26 @@ const CLIENT_KLINE_FRESH_MS: Record<KlineInterval, number> = {
   "4h": 20_000,
   "1d": 30_000,
 };
-const BKK_HMS_FMT = new Intl.DateTimeFormat("th-TH", {
-  timeZone: "Asia/Bangkok",
-  hour: "2-digit",
-  minute: "2-digit",
-  second: "2-digit",
-  hour12: false,
-});
-function formatBkkHms(ms = Date.now()): string {
-  return BKK_HMS_FMT.format(new Date(ms));
+function formatBkkHms(ms: number, intlLocale: string): string {
+  return new Intl.DateTimeFormat(intlLocale, {
+    timeZone: "Asia/Bangkok",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).format(new Date(ms));
+}
+
+/** รหัสสัญญาณจาก backend → คีย์พจนานุกรม (labelTh ของ backend ใช้เป็น fallback เท่านั้น) */
+const DIV_SIG_KEY: Record<string, I18nKey> = {
+  bull: "sig.rsiBull",
+  h_bull: "sig.rsiHiddenBull",
+  bear: "sig.rsiBear",
+  h_bear: "sig.rsiHiddenBear",
+};
+function breakoutSigKey(kind: string, strong: boolean): I18nKey {
+  if (kind === "breakout") return strong ? "sig.breakoutStrong" : "sig.breakout";
+  return strong ? "sig.breakdownStrong" : "sig.breakdown";
 }
 const KLINE_HISTORY_LIMIT = 1500;
 const HISTORY_PAGE_LIMIT = 1500;
@@ -530,14 +563,14 @@ function buildComputed(candles: Candle[], lrcLength = 150): ComputedData {
   };
 }
 
-function chartThemeOptions(mode: ThemeMode) {
+function chartThemeOptions(mode: ThemeMode, intlLocale: string) {
   const p = PALETTE[mode];
   return {
     layout: {
       background: { type: ColorType.Solid, color: p.bg },
       textColor: p.text,
       fontFamily: 'var(--mono), "JetBrains Mono", Consolas, monospace',
-      fontSize: 11,
+      fontSize: Math.round(11 * readDocumentFontScale()),
       attributionLogo: false,
       panes: {
         separatorColor: p.sep,
@@ -562,11 +595,11 @@ function chartThemeOptions(mode: ThemeMode) {
       rightOffset: 10,
       tickMarkFormatter: (time: Time, tickMarkType: TickMarkType) => {
         if (typeof time !== "number") return "";
-        return bkkTickLabel(time, tickMarkType <= TickMarkType.DayOfMonth);
+        return formatBkkTick(time, tickMarkType <= TickMarkType.DayOfMonth, intlLocale);
       },
     },
     localization: {
-      timeFormatter: (time: Time) => (typeof time === "number" ? bkkCrosshairTime(time) : ""),
+      timeFormatter: (time: Time) => (typeof time === "number" ? formatBkkCrosshair(time, intlLocale) : ""),
     },
     kineticScroll: { mouse: true, touch: true },
     handleScroll: {
@@ -576,6 +609,47 @@ function chartThemeOptions(mode: ThemeMode) {
       vertTouchDrag: false,
     },
   };
+}
+
+function findReplayCutIndex(candles: readonly Candle[], targetTime: number): number {
+  const n = candles.length;
+  if (n === 0) return 0;
+  let lo = 0;
+  let hi = n - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (candles[mid].time < targetTime) lo = mid + 1;
+    else hi = mid;
+  }
+  if (lo > 0 && Math.abs(candles[lo - 1].time - targetTime) <= Math.abs(candles[lo].time - targetTime)) {
+    return lo - 1;
+  }
+  return lo;
+}
+
+function resolveSlotsForMarket(
+  existing: readonly ChartSlotState[],
+  count: number,
+  fallbackSymbol: string,
+  fallbackInterval: KlineInterval,
+  marketSymbols: readonly string[],
+): ChartSlotState[] {
+  if (marketSymbols.length === 0) {
+    return ensureChartSlots(existing, count, fallbackSymbol, fallbackInterval);
+  }
+  const validSet = new Set(marketSymbols);
+  const safeFallback = validSet.has(fallbackSymbol) ? fallbackSymbol : marketSymbols[0];
+  const used = new Set<string>();
+  for (const s of existing) {
+    if (validSet.has(s.symbol)) used.add(s.symbol);
+  }
+  const cleaned = existing.map((slot) => {
+    if (validSet.has(slot.symbol)) return slot;
+    const replacement = marketSymbols.find((sym) => !used.has(sym)) ?? safeFallback;
+    used.add(replacement);
+    return { ...slot, symbol: replacement };
+  });
+  return ensureChartSlots(cleaned, count, safeFallback, fallbackInterval, marketSymbols);
 }
 
 interface ChartRefs {
@@ -608,6 +682,7 @@ interface ChartRefs {
   fiboOverlay: FiboOverlayPrimitive;
   vpvrPrimitive: VpvrPrimitive;
   riskPrimitive: RiskPlannerPrimitive;
+  replayOverlay: ReplayOverlayPrimitive;
   rsi: ISeriesApi<"Line"> | null;
   rsiIsOverlay: boolean;
   rsiMarkers: ISeriesMarkersPluginApi<Time> | null;
@@ -665,6 +740,7 @@ const ChartHud = memo(function ChartHud({
 }: ChartHudProps) {
   const [hoverBar, setHoverBar] = useState<HudBar | null>(null);
   const [hoverForecast, setHoverForecast] = useState<ForecastPoint | null>(null);
+  const { t, intlLocale } = useI18n();
 
   useEffect(() => {
     hudUpdaterRef.current = (bar, fc) => {
@@ -698,9 +774,9 @@ const ChartHud = memo(function ChartHud({
     return (
       <div className="chart-hud" aria-live="off">
         <div className="hud-row">
-          <span className="hud-fc-tag">พยากรณ์ +{hoverForecast.step} แท่ง</span>
-          <span className="hud-t">{bkkCrosshairTime(hoverForecast.time)}</span>
-          <span>เป้ากลาง <b className="gold mono">{formatChartPrice(hoverForecast.median, precision)}</b></span>
+          <span className="hud-fc-tag">{t("hud.forecastTag", { n: hoverForecast.step })}</span>
+          <span className="hud-t">{formatBkkCrosshair(hoverForecast.time, intlLocale)}</span>
+          <span>{t("hud.median")} <b className="gold mono">{formatChartPrice(hoverForecast.median, precision)}</b></span>
           <span className={`mono ${fcHoverPct >= 0 ? "pos" : "neg"}`}>
             {fcHoverPct >= 0 ? "+" : ""}{fcHoverPct.toFixed(2)}%
           </span>
@@ -720,12 +796,12 @@ const ChartHud = memo(function ChartHud({
   return (
     <div className="chart-hud" aria-live="off">
       <div className="hud-row">
-        <span className="hud-t">{bkkCrosshairTime(activeBar.time)}</span>
-        <span>เปิด <b className="mono">{formatChartPrice(activeBar.open, precision)}</b></span>
-        <span>สูง <b className="mono">{formatChartPrice(activeBar.high, precision)}</b></span>
-        <span>ต่ำ <b className="mono">{formatChartPrice(activeBar.low, precision)}</b></span>
+        <span className="hud-t">{formatBkkCrosshair(activeBar.time, intlLocale)}</span>
+        <span>{t("hud.open")} <b className="mono">{formatChartPrice(activeBar.open, precision)}</b></span>
+        <span>{t("hud.high")} <b className="mono">{formatChartPrice(activeBar.high, precision)}</b></span>
+        <span>{t("hud.low")} <b className="mono">{formatChartPrice(activeBar.low, precision)}</b></span>
         <span>
-          ปิด{" "}
+          {t("hud.close")}{" "}
           {!hoverBar ? (
             <AnimatedPrice
               value={activeBar.close}
@@ -753,14 +829,14 @@ const ChartHud = memo(function ChartHud({
         ) : (
           <span className={`mono ${activeBar.pct >= 0 ? "pos" : "neg"}`}>{pctStr}</span>
         )}
-        <span>วอลุ่ม <b className="mono">{formatVolume(activeBar.volume)}</b></span>
+        <span>{t("hud.volume")} <b className="mono">{formatVolume(activeBar.volume)}</b></span>
       </div>
       <div className="hud-row hud-inds">
         {showLrc && activeBar.lrcMid !== null && (
           <>
-            <span className="hud-lrc-up">LRCบน <b>{formatChartPrice(activeBar.lrcUpper, precision)}</b></span>
-            <span className="hud-lrc-mid">LRCกลาง <b>{formatChartPrice(activeBar.lrcMid, precision)}</b></span>
-            <span className="hud-lrc-lo">LRCล่าง <b>{formatChartPrice(activeBar.lrcLower, precision)}</b></span>
+            <span className="hud-lrc-up">{t("hud.lrcUpper")} <b>{formatChartPrice(activeBar.lrcUpper, precision)}</b></span>
+            <span className="hud-lrc-mid">{t("hud.lrcMid")} <b>{formatChartPrice(activeBar.lrcMid, precision)}</b></span>
+            <span className="hud-lrc-lo">{t("hud.lrcLower")} <b>{formatChartPrice(activeBar.lrcLower, precision)}</b></span>
           </>
         )}
         {showEma921 && (
@@ -781,28 +857,28 @@ const ChartHud = memo(function ChartHud({
           </span>
         )}
         {showRsiDiv && activeDiv && (
-          <span className="gold" title={`สัญญาณล่าสุดเมื่อ ${bkkCrosshairTime(activeDiv.endTime)}`}>
-            ล่าสุด: {activeDiv.labelTh}
+          <span className="gold" title={t("hud.signalAt", { time: formatBkkCrosshair(activeDiv.endTime, intlLocale) })}>
+            {t("hud.latest")}: {DIV_SIG_KEY[activeDiv.kind] ? t(DIV_SIG_KEY[activeDiv.kind]) : activeDiv.labelTh}
           </span>
         )}
         {showBreakout && activeBo && (
           <span
             className={`hud-bo ${activeBo.kind === "breakout" ? "is-bo" : "is-bd"}`}
-            title={`สัญญาณล่าสุดเมื่อ ${bkkCrosshairTime(activeBo.time)}`}
+            title={t("hud.signalAt", { time: formatBkkCrosshair(activeBo.time, intlLocale) })}
           >
-            {activeBo.kind === "breakout" ? "▲" : "▼"} ล่าสุด: {activeBo.labelTh} (วอลุ่ม {activeBo.volRatio.toFixed(1)} เท่า)
+            {activeBo.kind === "breakout" ? "▲" : "▼"} {t("hud.latest")}: {t(breakoutSigKey(activeBo.kind, activeBo.strong))} ({t("hud.volTimes", { n: activeBo.volRatio.toFixed(1) })})
           </span>
         )}
         {showFibo && fiboSummary && (
           <span
             className="hud-fibo"
-            title={`Fibonacci ${activeFibo?.anchor.mode === "manual" ? "วาดเอง" : "อัตโนมัติ"} · กดปุ่ม Fibo เพื่อปรับตั้งค่า`}
+            title={t("hud.fiboTitle", { mode: activeFibo?.anchor.mode === "manual" ? t("tg.fiboManual") : t("hud.fiboAuto") })}
           >
-            Fibo ({activeFibo?.anchor.mode === "manual" ? "วาดเอง" : activeFibo?.direction === "up" ? "ขาขึ้น" : "ขาลง"})
+            Fibo ({activeFibo?.anchor.mode === "manual" ? t("tg.fiboManual") : activeFibo?.direction === "up" ? t("common.up") : t("common.down")})
             {fiboSummary.goldenPrice !== null && (
               <> 61.8% <b>{formatChartPrice(fiboSummary.goldenPrice, precision)}</b></>
             )}
-            {" · "}ใกล้ <b>{fiboSummary.nearest.label}</b> ({fiboSummary.distPct >= 0 ? "+" : ""}{fiboSummary.distPct.toFixed(1)}%)
+            {" · "}{t("hud.nearest")} <b>{fiboSummary.nearest.label}</b> ({fiboSummary.distPct >= 0 ? "+" : ""}{fiboSummary.distPct.toFixed(1)}%)
           </span>
         )}
       </div>
@@ -811,6 +887,14 @@ const ChartHud = memo(function ChartHud({
 });
 
 export function TradingForecastApp() {
+  const { t, locale, intlLocale } = useI18n();
+  // callback ที่ใช้ deps [] อ่านภาษาปัจจุบันผ่าน ref เพื่อไม่ให้ข้อความค้างเป็นภาษาเก่า
+  const tRef = useRef(t);
+  const intlLocaleRef = useRef(intlLocale);
+  useEffect(() => {
+    tRef.current = t;
+    intlLocaleRef.current = intlLocale;
+  }, [t, intlLocale]);
   const initialDefaults = useMemo(() => createDefaultWorkspaceState(), []);
   const [hydrated, setHydrated] = useState(false);
   const [market, setMarket] = useState<WorkspaceMarket>(initialDefaults.market);
@@ -848,6 +932,18 @@ export function TradingForecastApp() {
   const [paneOrder, setPaneOrder] = useState<ChartPaneId[]>(initialDefaults.paneOrder);
   const [paneWeights, setPaneWeights] = useState<ChartPaneWeights>(initialDefaults.paneWeights);
   const [paneMetrics, setPaneMetrics] = useState<{ id: ChartPaneId; top: number; height: number }[]>([]);
+  const [chartLayoutId, setChartLayoutId] = useState<string>(initialDefaults.chartLayoutId);
+  const [chartSync, setChartSync] = useState<ChartSyncOptions>(initialDefaults.chartSync);
+  const [chartSlots, setChartSlots] = useState<ChartSlotState[]>(initialDefaults.chartSlots);
+  const [activeSlotIndex, setActiveSlotIndex] = useState<number>(0);
+  const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
+
+  const [replayMode, setReplayMode] = useState<"idle" | "pick" | "ready">("idle");
+  const [replayPlaying, setReplayPlaying] = useState(false);
+  const [replaySpeed, setReplaySpeed] = useState<ReplaySpeed>(1);
+  const [replayIndex, setReplayIndex] = useState(0);
+  const [replayTotalBars, setReplayTotalBars] = useState(0);
+  const [replayPaper, setReplayPaper] = useState<ReplayPaperState>(() => createInitialReplayPaper(10_000));
 
   const [panels, setPanels] = useState<Record<PanelId, DockPanelLayout>>(initialDefaults.panels);
   const [sideGroupMode, setSideGroupMode] = useState<SideGroupMode>(initialDefaults.sideGroupMode);
@@ -862,7 +958,7 @@ export function TradingForecastApp() {
   const [recent, setRecent] = useState<RecentCoinEntry[]>(initialDefaults.recent);
   const [pickerFilter, setPickerFilter] = useState<ScannerFilter>("all");
   const [dragZone, setDragZone] = useState<{ zone: DockPosition; id: PanelId } | null>(null);
-  const [restoredNotice, setRestoredNotice] = useState<string | null>(null);
+  const [restoredNotice, setRestoredNotice] = useState<{ kind: "restored"; coin: string; tf: string } | { kind: "reset" } | null>(null);
 
   const [symbols, setSymbols] = useState<SymbolTickerItem[]>([]);
   const [symbolsLoading, setSymbolsLoading] = useState(true);
@@ -878,7 +974,7 @@ export function TradingForecastApp() {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerQuery, setPickerQuery] = useState("");
   const [cacheTag, setCacheTag] = useState<string>("CACHE");
-  const [lastSyncLabel, setLastSyncLabel] = useState<string | null>(null);
+  const [lastSyncMs, setLastSyncMs] = useState<number | null>(null);
   const [todayVisitors, setTodayVisitors] = useState<number | null>(null);
   const [perfTier, setPerfTier] = useState<PerfTier>("balanced");
   const [liveFps, setLiveFps] = useState<number | null>(null);
@@ -901,7 +997,7 @@ export function TradingForecastApp() {
   const [loading, setLoading] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [hasMoreHistory, setHasMoreHistory] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ symbol: string; tf: string } | null>(null);
   const [latest, setLatest] = useState<HudBar | null>(null);
   const [precision, setPrecision] = useState(2);
   const [divCount, setDivCount] = useState(0);
@@ -916,6 +1012,7 @@ export function TradingForecastApp() {
   const chartColRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const pickerWrapRef = useRef<HTMLDivElement>(null);
+  const layoutWrapRef = useRef<HTMLDivElement>(null);
   const isPanningRef = useRef(false);
   const pendingLoadOlderRef = useRef(false);
   const hudUpdaterRef = useRef<((bar: HudBar | null, fc: ForecastPoint | null) => void) | null>(null);
@@ -999,6 +1096,16 @@ export function TradingForecastApp() {
   paneOrderRef.current = paneOrder;
   const paneWeightsRef = useRef(paneWeights);
   paneWeightsRef.current = paneWeights;
+  const replayModeRef = useRef<"idle" | "pick" | "ready">("idle");
+  replayModeRef.current = replayMode;
+  const replayIndexRef = useRef(0);
+  replayIndexRef.current = replayIndex;
+  const replayPaperRef = useRef<ReplayPaperState>(replayPaper);
+  replayPaperRef.current = replayPaper;
+  const masterReplayCandlesRef = useRef<Candle[]>([]);
+  const commitReplayCutRef = useRef<(idx: number) => void>(() => {});
+  /** Last applied replay bar index → lets the replay effect auto-scroll the window left on Play/Step. */
+  const prevReplayIdxRef = useRef<number | null>(null);
 
   const coin = coinFromSymbol(symbol);
   const isCurrentFav = useMemo(() => favorites.some((f) => f.toUpperCase() === symbol.toUpperCase()), [favorites, symbol]);
@@ -1052,6 +1159,9 @@ export function TradingForecastApp() {
     setQuickMode(saved.quickMode);
     setFavorites(saved.favorites);
     setRecent(saved.recent.length > 0 ? saved.recent : recordRecentCoin([], saved.symbol, saved.interval));
+    setChartLayoutId(saved.chartLayoutId);
+    setChartSync(saved.chartSync);
+    setChartSlots(saved.chartSlots);
     nextZRef.current = Math.max(45, saved.panels.forecast.zIndex, saved.panels.scanner.zIndex) + 1;
     if (saved.chartView) savedChartViewRef.current = saved.chartView;
   }, []);
@@ -1076,7 +1186,7 @@ export function TradingForecastApp() {
     const saved = loadWorkspaceState();
     applySavedWorkspace(saved);
     if (saved.updatedAt > 0) {
-      setRestoredNotice(`จำค่าล่าสุด: ${coinFromSymbol(saved.symbol)} · ${TF_LABELS[saved.interval]}`);
+      setRestoredNotice({ kind: "restored", coin: coinFromSymbol(saved.symbol), tf: TF_LABELS[saved.interval] });
     }
     setHydrated(true);
 
@@ -1132,6 +1242,9 @@ export function TradingForecastApp() {
       favorites,
       recent,
       chartView: savedChartViewRef.current,
+      chartLayoutId,
+      chartSync,
+      chartSlots,
       updatedAt: Date.now(),
     });
   }, [
@@ -1173,6 +1286,9 @@ export function TradingForecastApp() {
     quickMode,
     favorites,
     recent,
+    chartLayoutId,
+    chartSync,
+    chartSlots,
   ]);
 
   // Sync theme with <html data-theme>
@@ -1221,7 +1337,7 @@ export function TradingForecastApp() {
         const syncedAt = Date.now();
         symbolsFetchedAtMapRef.current.set(targetMarket, syncedAt);
         if (marketRef.current === targetMarket) {
-          setLastSyncLabel(formatBkkHms(syncedAt));
+          setLastSyncMs(syncedAt);
         }
         try {
           const cacheKey = symbolsCacheKey(targetMarket);
@@ -1249,7 +1365,7 @@ export function TradingForecastApp() {
         symbolsFetchedAtMapRef.current.set(targetMarket, storedAt);
         symbolsMemoryCacheRef.current.set(targetMarket, json.symbols);
         if (marketRef.current === targetMarket) {
-          setLastSyncLabel(formatBkkHms(storedAt));
+          setLastSyncMs(storedAt);
           setSymbols(json.symbols);
           if (json.symbols.length > 0 && !json.symbols.some((s) => s.symbol === symbolRef.current)) {
             const preferred = json.symbols.find((s) => s.symbol === "BTCUSDT") ?? json.symbols[0];
@@ -1482,8 +1598,8 @@ export function TradingForecastApp() {
         sendAlertNotification(al, priceMap.get(al.symbol));
       }
       const first = res.triggered[0];
-      const condText = first.condition === "above" ? "แตะขึ้น" : "แตะลง";
-      const extraCount = res.triggered.length > 1 ? ` (+อีก ${res.triggered.length - 1})` : "";
+      const condText = first.condition === "above" ? tRef.current("alert.touchUp") : tRef.current("alert.touchDown");
+      const extraCount = res.triggered.length > 1 ? ` ${tRef.current("alert.extra", { n: res.triggered.length - 1 })}` : "";
       setAlertToast(`🔔 ${coinFromSymbol(first.symbol)} ${condText} ${formatChartPrice(first.targetPrice, precisionRef.current)}${extraCount}`);
       if (alertToastTimerRef.current !== null) window.clearTimeout(alertToastTimerRef.current);
       alertToastTimerRef.current = window.setTimeout(() => setAlertToast(null), 6000);
@@ -1500,9 +1616,9 @@ export function TradingForecastApp() {
     };
   }, []);
 
-  // Close symbol picker or alerts drawer when clicking outside
+  // Close symbol picker, alerts drawer, or layout menu when clicking outside
   useEffect(() => {
-    if (!pickerOpen && !alertsOpen) return;
+    if (!pickerOpen && !alertsOpen && !layoutMenuOpen) return;
     const onDown = (e: MouseEvent) => {
       if (pickerOpen && pickerWrapRef.current && !pickerWrapRef.current.contains(e.target as Node)) {
         setPickerOpen(false);
@@ -1510,10 +1626,13 @@ export function TradingForecastApp() {
       if (alertsOpen && alertsWrapRef.current && !alertsWrapRef.current.contains(e.target as Node)) {
         setAlertsOpen(false);
       }
+      if (layoutMenuOpen && layoutWrapRef.current && !layoutWrapRef.current.contains(e.target as Node)) {
+        setLayoutMenuOpen(false);
+      }
     };
     window.addEventListener("mousedown", onDown);
     return () => window.removeEventListener("mousedown", onDown);
-  }, [pickerOpen, alertsOpen]);
+  }, [pickerOpen, alertsOpen, layoutMenuOpen]);
 
   const clearDivergences = useCallback((r: ChartRefs) => {
     for (const s of r.divPriceSeries) r.chart.removeSeries(s);
@@ -1554,6 +1673,41 @@ export function TradingForecastApp() {
           color: isBo ? p.up : p.down,
           shape: isBo ? "arrowUp" : "arrowDown",
           text: b.label,
+        });
+      }
+    }
+
+    if (replayModeRef.current !== "idle" && data.candles.length > 0) {
+      const maxBarTime = data.candles[data.candles.length - 1].time;
+      const paper = replayPaperRef.current;
+      for (const tr of paper.trades) {
+        if (tr.entryTime <= maxBarTime) {
+          markers.push({
+            time: tr.entryTime as UTCTimestamp,
+            position: tr.side === "long" ? "belowBar" : "aboveBar",
+            color: tr.side === "long" ? p.up : p.down,
+            shape: tr.side === "long" ? "arrowUp" : "arrowDown",
+            text: tr.side === "long" ? "Long" : "Short",
+          });
+        }
+        if (tr.exitTime <= maxBarTime) {
+          markers.push({
+            time: tr.exitTime as UTCTimestamp,
+            position: tr.side === "long" ? "aboveBar" : "belowBar",
+            color: tr.pnlUsd >= 0 ? p.fiboGold : p.down,
+            shape: tr.side === "long" ? "arrowDown" : "arrowUp",
+            text: tRef.current("chart.closedPnl", { pnl: `${tr.pnlUsd >= 0 ? "+" : "-"}$${Math.abs(tr.pnlUsd).toFixed(0)}` }),
+          });
+        }
+      }
+      if (paper.position && paper.position.entryTime <= maxBarTime) {
+        const pos = paper.position;
+        markers.push({
+          time: pos.entryTime as UTCTimestamp,
+          position: pos.side === "long" ? "belowBar" : "aboveBar",
+          color: pos.side === "long" ? p.up : p.down,
+          shape: pos.side === "long" ? "arrowUp" : "arrowDown",
+          text: pos.side === "long" ? "Long" : "Short",
         });
       }
     }
@@ -1680,7 +1834,7 @@ export function TradingForecastApp() {
           lineWidth: 1,
           lineStyle: LineStyle.Dashed,
           axisLabelVisible: true,
-          title: `เป้า +${fc.horizon}`,
+          title: tRef.current("chart.targetMarker", { n: fc.horizon }),
         }),
         r.candle.createPriceLine({
           price: fc.upperP90,
@@ -1688,7 +1842,7 @@ export function TradingForecastApp() {
           lineWidth: 1,
           lineStyle: LineStyle.Dotted,
           axisLabelVisible: true,
-          title: "P90 บน",
+          title: tRef.current("chart.p90Marker"),
         }),
         r.candle.createPriceLine({
           price: fc.lowerP10,
@@ -1696,7 +1850,7 @@ export function TradingForecastApp() {
           lineWidth: 1,
           lineStyle: LineStyle.Dotted,
           axisLabelVisible: true,
-          title: "P10 ล่าง",
+          title: tRef.current("chart.p10Marker"),
         }),
       );
     }
@@ -1741,7 +1895,7 @@ export function TradingForecastApp() {
             lineWidth: 1,
             lineStyle: LineStyle.Dashed,
             axisLabelVisible: true,
-            title: "Fibo จุด A (100%)",
+            title: tRef.current("chart.fiboAMarker"),
           }),
         );
         return;
@@ -2124,7 +2278,7 @@ export function TradingForecastApp() {
     const w = Math.max(320, el.clientWidth || 960);
     const h = Math.max(320, el.clientHeight || 560);
 
-    const chart = createChart(el, { ...chartThemeOptions(mode), width: w, height: h });
+    const chart = createChart(el, { ...chartThemeOptions(mode, intlLocaleRef.current), width: w, height: h });
     const candle = chart.addSeries(CandlestickSeries, {
       upColor: p.up,
       downColor: p.down,
@@ -2162,9 +2316,13 @@ export function TradingForecastApp() {
     const fiboOverlay = new FiboOverlayPrimitive();
     const vpvrPrimitive = new VpvrPrimitive();
     const riskPrimitive = new RiskPlannerPrimitive();
+    const replayOverlay = new ReplayOverlayPrimitive();
+    fiboOverlay.setLabels(tRef.current("fibo.pointA"), tRef.current("fibo.pointB"));
+    replayOverlay.setPickHint(tRef.current("rp.pickBanner"));
     candle.attachPrimitive(vpvrPrimitive);
     candle.attachPrimitive(fiboOverlay);
     candle.attachPrimitive(riskPrimitive);
+    candle.attachPrimitive(replayOverlay);
 
     const watermark = createTextWatermark(chart.panes()[0], {
       horzAlign: "center",
@@ -2203,6 +2361,7 @@ export function TradingForecastApp() {
       fiboOverlay,
       vpvrPrimitive,
       riskPrimitive,
+      replayOverlay,
       rsi: null,
       rsiIsOverlay: false,
       rsiMarkers: null,
@@ -2408,8 +2567,22 @@ export function TradingForecastApp() {
       return { x: localX, y: localY, price, time };
     };
 
-    // Live Fibo cursor feed & Risk handle cursor feedback: canvas-only, so hovering never re-renders React.
+    // Live Fibo/Replay cursor feed & Risk handle cursor feedback: canvas-only, so hovering never re-renders React.
     const onStageMouseMove = (ev: MouseEvent) => {
+      if (replayModeRef.current === "pick") {
+        const pt = resolvePanePoint(ev);
+        if (pt) {
+          el.style.cursor = "col-resize";
+          bundle.replayOverlay.setHover({
+            x: pt.x,
+            timeLabel: formatBkkCrosshair(pt.time, intlLocaleRef.current),
+          });
+        } else {
+          el.style.cursor = "";
+          bundle.replayOverlay.setHover(null);
+        }
+        return;
+      }
       if (fiboDrawModeRef.current !== "idle") {
         const pt = resolvePanePoint(ev);
         bundle.fiboOverlay.setHoverTarget(
@@ -2428,14 +2601,30 @@ export function TradingForecastApp() {
 
     const onStageMouseLeave = () => {
       if (el.style.cursor) el.style.cursor = "";
+      if (replayModeRef.current === "pick") {
+        bundle.replayOverlay.setHover(null);
+      }
       if (fiboDrawModeRef.current === "idle") return;
       bundle.fiboOverlay.setHoverTarget(null);
     };
 
     const onStageClick = (ev: MouseEvent) => {
-      if (ev.button !== 0) return;
+      if (ev.button !== 0 || lastDragDist >= 5) return;
+      if (replayModeRef.current === "pick") {
+        const pt = resolvePanePoint(ev);
+        if (!pt) return;
+        const master = masterReplayCandlesRef.current.length > 0
+          ? masterReplayCandlesRef.current
+          : (dataRef.current?.candles ?? []);
+        if (master.length < 12) return;
+        const rawIdx = findReplayCutIndex(master, pt.time);
+        const maxIdx = Math.max(10, master.length - 2);
+        const clampedIdx = Math.max(10, Math.min(maxIdx, rawIdx));
+        commitReplayCutRef.current(clampedIdx);
+        return;
+      }
       const modeNow = fiboDrawModeRef.current;
-      if (modeNow === "idle" || lastDragDist >= 5) return;
+      if (modeNow === "idle") return;
       const pt = resolvePanePoint(ev);
       if (!pt) return;
       const clickedPrice = pt.price;
@@ -2510,6 +2699,7 @@ export function TradingForecastApp() {
       if (!range) return;
       if (
         range.from < LOAD_MORE_EDGE_BARS
+        && replayModeRef.current === "idle"
         && hasMoreHistoryRef.current
         && !loadingOlderRef.current
         && !loadingRef.current
@@ -2524,6 +2714,7 @@ export function TradingForecastApp() {
     });
 
     chart.timeScale().subscribeVisibleTimeRangeChange((tr) => {
+      if (replayModeRef.current !== "idle") return;
       if (!hasLoadedFullRef.current || loadingRef.current || !tr) return;
       const from = typeof tr.from === "number" ? tr.from : null;
       const to = typeof tr.to === "number" ? tr.to : null;
@@ -2608,17 +2799,42 @@ export function TradingForecastApp() {
       candle.detachPrimitive(vpvrPrimitive);
       candle.detachPrimitive(fiboOverlay);
       candle.detachPrimitive(riskPrimitive);
+      candle.detachPrimitive(replayOverlay);
       chart.remove();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [attachCvdPane, attachRsiPane, attachVolumePane, measurePaneMetrics]);
+
+  // Localize canvas overlay captions (Fibo anchors, replay cut pill) and repaint on language change
+  useEffect(() => {
+    const r = refs.current;
+    if (!r) return;
+    r.fiboOverlay.setLabels(t("fibo.pointA"), t("fibo.pointB"));
+    r.replayOverlay.setPickHint(t("rp.pickBanner"));
+  }, [locale, t]);
+
+  // Global A-/A+ font scale → resize chart axis text + canvas overlays instantly (no CSS zoom)
+  useEffect(() => {
+    const onScale = (e: Event) => {
+      const raw = Number((e as CustomEvent<number>).detail);
+      const scale = Number.isFinite(raw) && raw > 0 ? raw : readDocumentFontScale();
+      const r = refs.current;
+      if (!r) return;
+      r.chart.applyOptions({ layout: { fontSize: Math.round(11 * scale) } });
+      r.fiboOverlay.redraw();
+      r.riskPrimitive.redraw();
+      r.replayOverlay.redraw();
+    };
+    window.addEventListener(FONT_SCALE_EVENT, onScale);
+    return () => window.removeEventListener(FONT_SCALE_EVENT, onScale);
+  }, []);
 
   // Apply Dark / Light theme live without losing zoom/pan
   useEffect(() => {
     const r = refs.current;
     if (!r) return;
     const p = PALETTE[theme];
-    r.chart.applyOptions(chartThemeOptions(theme));
+    r.chart.applyOptions(chartThemeOptions(theme, intlLocaleRef.current));
     r.candle.applyOptions({
       upColor: p.up, downColor: p.down,
       borderUpColor: p.up, borderDownColor: p.down,
@@ -2682,7 +2898,7 @@ export function TradingForecastApp() {
         precision: dataRef.current.precision,
       });
     }
-  }, [theme, activeFibo, syncCvdSeriesData, syncDivergences, syncForecastOnChart, syncFiboOnChart]);
+  }, [theme, intlLocale, activeFibo, syncCvdSeriesData, syncDivergences, syncForecastOnChart, syncFiboOnChart]);
 
   // Watermark sync
   useEffect(() => {
@@ -2720,6 +2936,16 @@ export function TradingForecastApp() {
       r.lrcUpper.setData(computed.lrcUpper);
       r.lrcMid.setData(computed.lrcMid);
       r.lrcLower.setData(computed.lrcLower);
+    }
+
+    if (replayModeRef.current !== "idle") {
+      forecastRef.current = null;
+      forecastByTimeRef.current = new Map();
+      setForecast(null);
+      if (r) {
+        syncForecastOnChart(r, null, themeRef.current, false, false, computed.precision, computed.minMove);
+      }
+      return;
     }
 
     const lastBar = computed.candles[computed.candles.length - 1];
@@ -2818,7 +3044,7 @@ export function TradingForecastApp() {
 
   useEffect(() => {
     const r = refs.current;
-    if (!r || !dataRef.current) return;
+    if (!r || !dataRef.current || replayModeRef.current !== "idle") return;
     syncForecastOnChart(r, forecastRef.current, themeRef.current, showForecast, showModels, dataRef.current.precision, dataRef.current.minMove);
   }, [showForecast, showModels, syncForecastOnChart]);
 
@@ -3016,7 +3242,7 @@ export function TradingForecastApp() {
 
   // Auto-load older candles when user pans/zooms near left edge
   const loadOlderKlines = useCallback(async () => {
-    if (loadingOlderRef.current || !hasMoreHistoryRef.current || loadingRef.current) return;
+    if (replayModeRef.current !== "idle" || loadingOlderRef.current || !hasMoreHistoryRef.current || loadingRef.current) return;
     const prevData = dataRef.current;
     if (!prevData || prevData.candles.length === 0) return;
 
@@ -3218,6 +3444,7 @@ export function TradingForecastApp() {
 
   // Fetch klines with 2-tier cache (client instant LRU + server SWR cache)
   const fetchKlines = useCallback(async (resetZoom: boolean, forceFresh = false) => {
+    if (!resetZoom && replayModeRef.current !== "idle") return;
     inflightRef.current?.abort();
     const ac = new AbortController();
     inflightRef.current = ac;
@@ -3315,6 +3542,11 @@ export function TradingForecastApp() {
 
       putClientCache(market, symbol, interval, candles, nextHasMore);
 
+      if (replayModeRef.current !== "idle") {
+        setLastSyncMs(Date.now());
+        return;
+      }
+
       const prevLen = prevCandles.length;
       const newBars = prevLastTime === null ? 0 : candles.filter((c) => c.time > prevLastTime).length;
       const lastNow = candles[candles.length - 1];
@@ -3340,10 +3572,10 @@ export function TradingForecastApp() {
         }
       }
       renderChartBundle(candles, prevLen, newBars, resetZoom && !usedClientInstant, symbol, interval, market, serverForecast);
-      setLastSyncLabel(formatBkkHms());
+      setLastSyncMs(Date.now());
     } catch {
       if (!ac.signal.aborted && resetZoom && !usedClientInstant) {
-        setError(`ดึงแท่งเทียน ${symbol} (${TF_LABELS[interval]}) จากเซิร์ฟเวอร์ข้อมูลตลาดไม่สำเร็จ`);
+        setError({ symbol, tf: TF_LABELS[interval] });
       }
     } finally {
       if (inflightRef.current === ac) {
@@ -3357,10 +3589,10 @@ export function TradingForecastApp() {
     if (!hydrated) return;
     void fetchKlines(true, false);
     const id = window.setInterval(() => {
-      if (document.visibilityState === "visible") void fetchKlines(false, false);
+      if (document.visibilityState === "visible" && replayModeRef.current === "idle") void fetchKlines(false, false);
     }, REFRESH_MS);
     const onWake = () => {
-      if (document.visibilityState === "visible") void fetchKlines(false, false);
+      if (document.visibilityState === "visible" && replayModeRef.current === "idle") void fetchKlines(false, false);
     };
     window.addEventListener("focus", onWake);
     document.addEventListener("visibilitychange", onWake);
@@ -3390,7 +3622,7 @@ export function TradingForecastApp() {
         }
         const res = await fetch("/api/live-prices", { cache: "no-store", headers });
         if (res.status === 304) {
-          setLastSyncLabel(formatBkkHms());
+          setLastSyncMs(Date.now());
           return;
         }
         if (!res.ok) return;
@@ -3406,7 +3638,7 @@ export function TradingForecastApp() {
         runAlertEvaluation(prices);
 
         if (marketRef.current !== "um_futures") {
-          setLastSyncLabel(formatBkkHms(tickTimeMs));
+          setLastSyncMs(tickTimeMs);
           return;
         }
 
@@ -3423,7 +3655,7 @@ export function TradingForecastApp() {
         const livePx = prices[activeSym];
         const curData = dataRef.current;
 
-        if (curData && curData.candles.length > 0 && curData.latest && Number.isFinite(livePx) && livePx > 0) {
+        if (replayModeRef.current === "idle" && curData && curData.candles.length > 0 && curData.latest && Number.isFinite(livePx) && livePx > 0) {
           const nextCandles = applyLivePriceToCandles(curData.candles, activeTf, {
             symbol: activeSym,
             price: livePx,
@@ -3477,7 +3709,7 @@ export function TradingForecastApp() {
           }
         }
 
-        setLastSyncLabel(formatBkkHms(tickTimeMs));
+        setLastSyncMs(tickTimeMs);
       } catch {
         /* non-blocking: next 3s tick or 15s full sync will recover */
       } finally {
@@ -3571,6 +3803,382 @@ export function TradingForecastApp() {
     };
   }, [hydrated]);
 
+  const activeLayoutPreset = useMemo(() => getChartLayoutPreset(chartLayoutId), [chartLayoutId]);
+  const isMultiChart = activeLayoutPreset.count > 1;
+  const symbolOptions = useMemo(() => symbols.map((s) => s.symbol), [symbols]);
+  const resolvedChartSlots = useMemo(
+    () => resolveSlotsForMarket(chartSlots, activeLayoutPreset.count, symbol, interval, symbolOptions),
+    [chartSlots, activeLayoutPreset.count, symbol, interval, symbolOptions],
+  );
+  const livePriceMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const s of symbols) {
+      if (Number.isFinite(s.lastPrice) && s.lastPrice > 0) {
+        map.set(s.symbol, s.lastPrice);
+      }
+    }
+    return map;
+  }, [symbols]);
+
+  const handleExitReplay = useCallback(() => {
+    const master = masterReplayCandlesRef.current;
+    masterReplayCandlesRef.current = [];
+    replayModeRef.current = "idle";
+    prevReplayIdxRef.current = null;
+    setReplayPlaying(false);
+    setReplayMode("idle");
+    setReplayTotalBars(0);
+    const r = refs.current;
+    if (r) {
+      r.replayOverlay.setState({ theme: themeRef.current, picking: false });
+      r.replayOverlay.setHover(null);
+      r.chart.timeScale().applyOptions({
+        shiftVisibleRangeOnNewBar: true,
+        allowShiftVisibleRangeOnWhitespaceReplacement: true,
+      });
+    }
+    if (master.length > 0) {
+      renderChartBundle(master, master.length, 0, false, symbolRef.current, intervalRef.current, marketRef.current);
+    }
+  }, [renderChartBundle]);
+
+  const commitReplayCut = useCallback((idx: number) => {
+    const master = masterReplayCandlesRef.current;
+    if (master.length < 12) return;
+    const clamped = Math.max(10, Math.min(master.length - 2, idx));
+    replayModeRef.current = "ready";
+    prevReplayIdxRef.current = null;
+    replayIndexRef.current = clamped;
+    setReplayPlaying(false);
+    setReplayIndex(clamped);
+    setReplayMode("ready");
+    const r = refs.current;
+    if (r) {
+      r.replayOverlay.setState({ theme: themeRef.current, picking: false });
+      r.replayOverlay.setHover(null);
+      r.chart.timeScale().applyOptions({
+        shiftVisibleRangeOnNewBar: false,
+        allowShiftVisibleRangeOnWhitespaceReplacement: false,
+      });
+    }
+  }, []);
+  commitReplayCutRef.current = commitReplayCut;
+
+  const handleEnterReplay = useCallback(() => {
+    if (replayModeRef.current !== "idle") {
+      handleExitReplay();
+      return;
+    }
+    const master = dataRef.current?.candles ? [...dataRef.current.candles] : [];
+    if (master.length < 12) return;
+    if (isMultiChart) {
+      setChartLayoutId("1");
+    }
+    setFiboDraftA(null);
+    setFiboDrawMode("idle");
+    masterReplayCandlesRef.current = master;
+    replayModeRef.current = "pick";
+    replayIndexRef.current = master.length - 1;
+    setReplayTotalBars(master.length);
+    setReplayPlaying(false);
+    setReplayIndex(master.length - 1);
+    setReplayPaper(createInitialReplayPaper(10_000));
+    setReplayMode("pick");
+    refs.current?.replayOverlay.setState({ theme: themeRef.current, picking: true });
+  }, [handleExitReplay, isMultiChart]);
+
+  const handlePickCut = useCallback(() => {
+    const master = masterReplayCandlesRef.current;
+    if (master.length < 12) return;
+    setReplayPlaying(false);
+    prevReplayIdxRef.current = null;
+    replayModeRef.current = "pick";
+    setReplayMode("pick");
+    const r = refs.current;
+    if (r) {
+      const prevRange = r.chart.timeScale().getVisibleLogicalRange();
+      const computed = buildComputed(master, lrcLenRef.current);
+      dataRef.current = computed;
+      setLatest(computed.latest);
+      setPrecision(computed.precision);
+      setDivCount(computed.divs.length);
+      setCvdDivCount(computed.cvdDivs.length);
+      setBoCount(computed.breakouts.length);
+      setLatestDiv(computed.divs[computed.divs.length - 1] ?? null);
+      setLatestBo(computed.latestBreakout);
+      setBarCount(master.length);
+      applyChartSeriesData(r, computed, themeRef.current);
+      if (prevRange) r.chart.timeScale().setVisibleLogicalRange(prevRange);
+      r.replayOverlay.setState({ theme: themeRef.current, picking: true });
+    }
+  }, [applyChartSeriesData]);
+
+  const handleReplayStepBack = useCallback(() => {
+    setReplayPlaying(false);
+    setReplayIndex((i) => Math.max(0, i - 1));
+  }, []);
+
+  const handleReplayStepForward = useCallback(() => {
+    setReplayPlaying(false);
+    setReplayIndex((i) => {
+      const maxIdx = Math.max(0, masterReplayCandlesRef.current.length - 1);
+      return Math.min(maxIdx, i + 1);
+    });
+  }, []);
+
+  const handleReplayTogglePlay = useCallback(() => {
+    if (replayModeRef.current !== "ready") return;
+    setReplayPlaying((p) => !p);
+  }, []);
+
+  const handleReplayScrub = useCallback((idx: number) => {
+    setReplayPlaying(false);
+    const maxIdx = Math.max(0, masterReplayCandlesRef.current.length - 1);
+    setReplayIndex(Math.max(0, Math.min(maxIdx, Math.round(idx))));
+  }, []);
+
+  const handleReplayBuy = useCallback(() => {
+    const master = masterReplayCandlesRef.current;
+    const bar = master[replayIndexRef.current] ?? dataRef.current?.latest;
+    if (!bar || !Number.isFinite(bar.close) || bar.close <= 0) return;
+    setReplayPaper((prev) => {
+      const margin = Math.min(1000, Math.max(0, prev.balanceUsd > 0 ? prev.balanceUsd : 0));
+      const lev = activeRiskPlanRef.current?.leverage ?? 10;
+      if (margin <= 0) return prev;
+      return openReplayPosition(prev, "long", bar.close, bar.time, margin, lev);
+    });
+  }, []);
+
+  const handleReplaySell = useCallback(() => {
+    const master = masterReplayCandlesRef.current;
+    const bar = master[replayIndexRef.current] ?? dataRef.current?.latest;
+    if (!bar || !Number.isFinite(bar.close) || bar.close <= 0) return;
+    setReplayPaper((prev) => {
+      const margin = Math.min(1000, Math.max(0, prev.balanceUsd > 0 ? prev.balanceUsd : 0));
+      const lev = activeRiskPlanRef.current?.leverage ?? 10;
+      if (margin <= 0) return prev;
+      return openReplayPosition(prev, "short", bar.close, bar.time, margin, lev);
+    });
+  }, []);
+
+  const handleReplayClosePos = useCallback(() => {
+    const master = masterReplayCandlesRef.current;
+    const bar = master[replayIndexRef.current] ?? dataRef.current?.latest;
+    if (!bar || !Number.isFinite(bar.close) || bar.close <= 0) return;
+    setReplayPaper((prev) => closeReplayPosition(prev, bar.close, bar.time));
+  }, []);
+
+  const handleReplayResetPaper = useCallback(() => {
+    setReplayPaper(createInitialReplayPaper(10_000));
+  }, []);
+
+  // Sync replay canvas primitive with theme & picking state
+  useEffect(() => {
+    refs.current?.replayOverlay.setState({
+      theme,
+      picking: replayMode === "pick",
+    });
+  }, [theme, replayMode]);
+
+  // Sync paper trade entry/exit arrows on candles
+  useEffect(() => {
+    const r = refs.current;
+    if (!r || !dataRef.current) return;
+    syncCandleMarkers(r, themeRef.current, showRsiDivRef.current, showBreakoutRef.current);
+  }, [replayPaper, replayMode, syncCandleMarkers]);
+
+  // Recompute & render truncated candle slice whenever replayIndex changes in "ready" mode
+  useEffect(() => {
+    if (replayMode !== "ready") return;
+    const master = masterReplayCandlesRef.current;
+    const r = refs.current;
+    if (!r || master.length === 0) return;
+    const idx = Math.max(0, Math.min(master.length - 1, replayIndex));
+    const slice = master.slice(0, idx + 1);
+    const prevRange = r.chart.timeScale().getVisibleLogicalRange();
+    const computed = buildComputed(slice, lrcLenRef.current);
+    dataRef.current = computed;
+    forecastRef.current = null;
+    forecastByTimeRef.current = new Map();
+    setForecast(null);
+    setLatest(computed.latest);
+    setPrecision(computed.precision);
+    setDivCount(computed.divs.length);
+    setCvdDivCount(computed.cvdDivs.length);
+    setBoCount(computed.breakouts.length);
+    setLatestDiv(computed.divs[computed.divs.length - 1] ?? null);
+    setLatestBo(computed.latestBreakout);
+    setBarCount(slice.length);
+    applyChartSeriesData(r, computed, themeRef.current);
+    syncForecastOnChart(r, null, themeRef.current, false, false, computed.precision, computed.minMove);
+    const nextRange = calcReplayVisibleRange(prevRange, prevReplayIdxRef.current, idx);
+    prevReplayIdxRef.current = idx;
+    if (nextRange) {
+      r.chart.timeScale().setVisibleLogicalRange(nextRange);
+    }
+  }, [replayMode, replayIndex, applyChartSeriesData, syncForecastOnChart]);
+
+  // Playback timer
+  useEffect(() => {
+    if (!replayPlaying || replayMode !== "ready") return;
+    const ms = replayIntervalMs(replaySpeed);
+    const id = window.setInterval(() => {
+      setReplayIndex((prev) => {
+        const maxIdx = Math.max(0, masterReplayCandlesRef.current.length - 1);
+        return prev < maxIdx ? prev + 1 : prev;
+      });
+    }, ms);
+    return () => window.clearInterval(id);
+  }, [replayPlaying, replayMode, replaySpeed]);
+
+  // Auto-pause at last bar
+  useEffect(() => {
+    if (!replayPlaying || replayMode !== "ready") return;
+    const maxIdx = Math.max(0, masterReplayCandlesRef.current.length - 1);
+    if (replayIndex >= maxIdx) {
+      setReplayPlaying(false);
+    }
+  }, [replayPlaying, replayMode, replayIndex]);
+
+  // Escape exits pick mode
+  useEffect(() => {
+    if (replayMode !== "pick") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        handleExitReplay();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [replayMode, handleExitReplay]);
+
+  // Reset replay cleanly if symbol, interval, or market changes
+  useEffect(() => {
+    if (replayModeRef.current === "idle") return;
+    replayModeRef.current = "idle";
+    masterReplayCandlesRef.current = [];
+    setReplayPlaying(false);
+    setReplayMode("idle");
+    setReplayTotalBars(0);
+    const r = refs.current;
+    if (r) {
+      r.replayOverlay.setState({ theme: themeRef.current, picking: false });
+      r.replayOverlay.setHover(null);
+      r.chart.timeScale().applyOptions({
+        shiftVisibleRangeOnNewBar: true,
+        allowShiftVisibleRangeOnWhitespaceReplacement: true,
+      });
+    }
+  }, [symbol, interval, market]);
+
+  const handleSelectLayout = useCallback((nextLayoutId: string) => {
+    const nextPreset = getChartLayoutPreset(nextLayoutId);
+    if (nextPreset.count > 1 && replayModeRef.current !== "idle") {
+      handleExitReplay();
+    }
+    setChartLayoutId(nextPreset.id);
+    setChartSlots((prev) => resolveSlotsForMarket(prev, nextPreset.count, symbolRef.current, intervalRef.current, symbolOptions));
+    setActiveSlotIndex((prev) => (prev >= nextPreset.count ? 0 : prev));
+    setLayoutMenuOpen(false);
+    if (nextPreset.count === 1) {
+      window.requestAnimationFrame(() => {
+        const r = refs.current;
+        const el = stageRef.current;
+        if (r && el && el.clientWidth > 0 && el.clientHeight > 0) {
+          r.chart.resize(el.clientWidth, el.clientHeight);
+        }
+      });
+    }
+  }, [handleExitReplay, symbolOptions]);
+
+  const handleToggleChartSync = useCallback((key: keyof ChartSyncOptions) => {
+    const nextVal = !chartSync[key];
+    setChartSync((prev) => ({ ...prev, [key]: nextVal }));
+    if (key === "symbol" && nextVal) {
+      const targetSym = resolvedChartSlots[activeSlotIndex]?.symbol ?? symbolRef.current;
+      setChartSlots((prev) =>
+        resolveSlotsForMarket(prev, activeLayoutPreset.count, targetSym, intervalRef.current, symbolOptions).map((s) => ({
+          ...s,
+          symbol: targetSym,
+        })),
+      );
+      if (targetSym !== symbolRef.current) {
+        savedChartViewRef.current = null;
+        setSymbol(targetSym);
+      }
+    }
+    if (key === "interval" && nextVal) {
+      const targetTf = resolvedChartSlots[activeSlotIndex]?.interval ?? intervalRef.current;
+      setChartSlots((prev) =>
+        resolveSlotsForMarket(prev, activeLayoutPreset.count, symbolRef.current, targetTf, symbolOptions).map((s) => ({
+          ...s,
+          interval: targetTf,
+        })),
+      );
+      if (targetTf !== intervalRef.current) {
+        savedChartViewRef.current = null;
+        setIntervalTf(targetTf);
+      }
+    }
+  }, [chartSync, resolvedChartSlots, activeSlotIndex, activeLayoutPreset.count, symbolOptions]);
+
+  const handleSelectSlot = useCallback((idx: number) => {
+    setActiveSlotIndex(idx);
+    const slot = resolvedChartSlots[idx];
+    if (!slot) return;
+    if (slot.symbol !== symbolRef.current) {
+      savedChartViewRef.current = null;
+      setSymbol(slot.symbol);
+    }
+    if (slot.interval !== intervalRef.current) {
+      savedChartViewRef.current = null;
+      setIntervalTf(slot.interval);
+    }
+  }, [resolvedChartSlots]);
+
+  const handleSlotSymbolChange = useCallback((idx: number, rawSym: string) => {
+    const nextSym = normalizeSymbol(rawSym);
+    if (!nextSym) return;
+    const syncAll = chartSync.symbol;
+    setChartSlots((prev) => {
+      const base = resolveSlotsForMarket(prev, activeLayoutPreset.count, symbolRef.current, intervalRef.current, symbolOptions);
+      return base.map((slot, i) => (syncAll || i === idx ? { ...slot, symbol: nextSym } : slot));
+    });
+    if (syncAll || idx === activeSlotIndex) {
+      if (nextSym !== symbolRef.current) {
+        savedChartViewRef.current = null;
+        setSymbol(nextSym);
+      }
+      const tf = resolvedChartSlots[idx]?.interval ?? intervalRef.current;
+      setRecent((prev) => recordRecentCoin(prev, nextSym, tf));
+    }
+  }, [chartSync.symbol, activeLayoutPreset.count, activeSlotIndex, resolvedChartSlots, symbolOptions]);
+
+  const handleSlotIntervalChange = useCallback((idx: number, nextTf: KlineInterval) => {
+    const syncAll = chartSync.interval;
+    setChartSlots((prev) => {
+      const base = resolveSlotsForMarket(prev, activeLayoutPreset.count, symbolRef.current, intervalRef.current, symbolOptions);
+      return base.map((slot, i) => (syncAll || i === idx ? { ...slot, interval: nextTf } : slot));
+    });
+    if (syncAll || idx === activeSlotIndex) {
+      if (nextTf !== intervalRef.current) {
+        savedChartViewRef.current = null;
+        setIntervalTf(nextTf);
+      }
+      const sym = resolvedChartSlots[idx]?.symbol ?? symbolRef.current;
+      setRecent((prev) => recordRecentCoin(prev, sym, nextTf));
+    }
+  }, [chartSync.interval, activeLayoutPreset.count, activeSlotIndex, resolvedChartSlots, symbolOptions]);
+
+  const handleSwapSlots = useCallback((fromIdx: number, toIdx: number) => {
+    setChartSlots((prev) => {
+      const base = resolveSlotsForMarket(prev, activeLayoutPreset.count, symbolRef.current, intervalRef.current, symbolOptions);
+      return swapChartSlots(base, fromIdx, toIdx);
+    });
+    // ช่อง active ต้องตามกราฟที่ถูกสลับไป (symbol/interval ของ active ไม่เปลี่ยน)
+    setActiveSlotIndex((cur) => (cur === fromIdx ? toIdx : cur === toIdx ? fromIdx : cur));
+  }, [activeLayoutPreset.count, symbolOptions]);
+
   const focusForecast = useCallback(() => {
     const r = refs.current;
     const n = dataRef.current?.candles.length ?? 0;
@@ -3588,18 +4196,32 @@ export function TradingForecastApp() {
       savedChartViewRef.current = null;
     }
     setSymbol(nextSym);
+    if (isMultiChart) {
+      const syncAll = chartSync.symbol;
+      setChartSlots((prev) => {
+        const base = resolveSlotsForMarket(prev, activeLayoutPreset.count, symbolRef.current, intervalRef.current, symbolOptions);
+        return base.map((slot, i) => (syncAll || i === activeSlotIndex ? { ...slot, symbol: nextSym } : slot));
+      });
+    }
     setRecent((prev) => recordRecentCoin(prev, nextSym, intervalRef.current));
     setPickerOpen(false);
     setPickerQuery("");
-  }, []);
+  }, [isMultiChart, chartSync.symbol, activeLayoutPreset.count, activeSlotIndex, symbolOptions]);
 
   const handleSelectInterval = useCallback((nextTf: KlineInterval) => {
     if (nextTf !== intervalRef.current) {
       savedChartViewRef.current = null;
     }
     setIntervalTf(nextTf);
+    if (isMultiChart) {
+      const syncAll = chartSync.interval;
+      setChartSlots((prev) => {
+        const base = resolveSlotsForMarket(prev, activeLayoutPreset.count, symbolRef.current, intervalRef.current, symbolOptions);
+        return base.map((slot, i) => (syncAll || i === activeSlotIndex ? { ...slot, interval: nextTf } : slot));
+      });
+    }
     setRecent((prev) => recordRecentCoin(prev, symbolRef.current, nextTf));
-  }, []);
+  }, [isMultiChart, chartSync.interval, activeLayoutPreset.count, activeSlotIndex, symbolOptions]);
 
   const handleToggleFavorite = useCallback((sym: string) => {
     setFavorites((prev) => toggleFavoriteSymbol(prev, sym));
@@ -3699,12 +4321,17 @@ export function TradingForecastApp() {
     setRiskPlans({});
     setRiskPopoverOpen(false);
     setAlertsOpen(false);
+    setLayoutMenuOpen(false);
+    setActiveSlotIndex(0);
+    if (replayModeRef.current !== "idle") {
+      handleExitReplay();
+    }
     applySavedWorkspace(def);
     window.dispatchEvent(new Event("jc-reset-columns"));
-    setRestoredNotice("รีเซ็ตเป็นค่าเริ่มต้นแล้ว");
+    setRestoredNotice({ kind: "reset" });
     window.setTimeout(() => setRestoredNotice(null), 2600);
     window.requestAnimationFrame(() => focusForecast());
-  }, [applySavedWorkspace, focusForecast]);
+  }, [applySavedWorkspace, focusForecast, handleExitReplay]);
 
   const handleMovePane = useCallback(
     (id: ChartPaneId, dir: "up" | "down") => {
@@ -3891,19 +4518,19 @@ export function TradingForecastApp() {
 
   const quickBarCoins = useMemo(() => {
     if (quickMode === "fav") {
-      return favorites.map((sym) => ({ sym, tfLabel: null as string | null, tip: "เหรียญโปรด" }));
+      return favorites.map((sym) => ({ sym, tfLabel: null as string | null, tip: t("app.tipFav") }));
     }
     if (quickMode === "recent") {
       return recent.map((r) => ({
         sym: r.symbol,
         tfLabel: TF_LABELS[r.interval] ?? r.interval,
-        tip: `เปิดล่าสุด ${formatRelativeTimeTh(r.visitedAt)} (เปิด ${r.count} ครั้ง)`,
+        tip: t("app.tipRecent", { time: formatRelativeTime(r.visitedAt, intlLocale), n: r.count }),
       }));
     }
     const topFromMarket = symbols.slice(0, 14).map((s) => s.symbol);
     const list = topFromMarket.length > 0 ? topFromMarket : [...DEFAULT_FAVORITES];
-    return list.map((sym) => ({ sym, tfLabel: null as string | null, tip: "วอลุ่ม 24 ชม. สูงสุด" }));
-  }, [quickMode, favorites, recent, symbols]);
+    return list.map((sym) => ({ sym, tfLabel: null as string | null, tip: t("app.tipTopVolume") }));
+  }, [quickMode, favorites, recent, symbols, t, intlLocale]);
 
   const pickerMatches = useMemo(() => {
     const q = pickerQuery.trim().toUpperCase();
@@ -3940,7 +4567,7 @@ export function TradingForecastApp() {
         <DockPanelFrame
           key="forecast"
           id="forecast"
-          title="พยากรณ์ราคา"
+          title={t("dock.panelForecast")}
           badge={forecast ? `+${forecast.horizon}` : undefined}
           layout={layout}
           workspaceRef={workspaceRef}
@@ -3958,7 +4585,7 @@ export function TradingForecastApp() {
       <DockPanelFrame
         key="scanner"
         id="scanner"
-        title="ตลาดเหรียญ"
+        title={t("dock.panelScanner")}
         badge={symbols.length > 0 ? String(symbols.length) : "…"}
         layout={layout}
         workspaceRef={workspaceRef}
@@ -4008,10 +4635,10 @@ export function TradingForecastApp() {
     const activeId = ids.includes(activeSideTab) ? activeSideTab : ids[0];
     const fcDirBadge = forecast
       ? forecast.direction === "BULLISH"
-        ? "ขาขึ้น"
+        ? t("common.up")
         : forecast.direction === "BEARISH"
-          ? "ขาลง"
-          : "ทรงตัว"
+          ? t("common.down")
+          : t("common.flat")
       : undefined;
 
     const splitter = (
@@ -4019,8 +4646,8 @@ export function TradingForecastApp() {
         className="jc-splitter is-v"
         role="separator"
         aria-orientation="vertical"
-        aria-label={dock === "left" ? "ลากปรับความกว้างแผงซ้าย" : "ลากปรับความกว้างแผงขวา"}
-        title="กดค้างแล้วลากซ้าย-ขวาเพื่อปรับความกว้าง · ดับเบิลคลิกคืนค่าเริ่มต้น"
+        aria-label={dock === "left" ? t("dock.resizeWidthLeftAria") : t("dock.resizeWidthRightAria")}
+        title={t("dock.resizeWidthTitle")}
         onMouseDown={(e) => startSlotSplitterResize(ids, dock, e)}
         onDoubleClick={() => {
           ids.forEach((id) => handleChangeDock(id, dock));
@@ -4033,11 +4660,11 @@ export function TradingForecastApp() {
       <div className="dock-slot-stack is-col">{renderDockPanel(ids[0])}</div>
     ) : (
       <div className="dock-group-wrap">
-        <div className="dock-group-bar" role="toolbar" aria-label="จัดวางแผงด้านข้าง">
+        <div className="dock-group-bar" role="toolbar" aria-label={t("dock.groupAria")}>
           <div className="dock-group-tabs" role="tablist">
             {ids.map((id) => {
               const isCurrent = sideGroupMode === "tabs" && activeId === id;
-              const label = id === "scanner" ? "ตลาดเหรียญ" : "พยากรณ์ราคา";
+              const label = id === "scanner" ? t("dock.panelScanner") : t("dock.panelForecast");
               const badge =
                 id === "scanner"
                   ? symbols.length > 0
@@ -4055,7 +4682,7 @@ export function TradingForecastApp() {
                     setActiveSideTab(id);
                     setSideGroupMode("tabs");
                   }}
-                  title={`แสดง ${label} เต็มความสูง`}
+                  title={t("dock.showFull", { label })}
                 >
                   <span>{label}</span>
                   {badge && <span className="dock-group-badge num">{badge}</span>}
@@ -4063,33 +4690,33 @@ export function TradingForecastApp() {
               );
             })}
           </div>
-          <div className="dock-group-modes" role="group" aria-label="โหมดจัดวางแผง">
+          <div className="dock-group-modes" role="group" aria-label={t("dock.modesAria")}>
             <button
               type="button"
               className={`dock-group-mode-btn${sideGroupMode === "tabs" ? " is-on" : ""}`}
               aria-pressed={sideGroupMode === "tabs"}
               onClick={() => setSideGroupMode("tabs")}
-              title="แสดงทีละแผงเต็มความสูง (สลับแท็บ)"
+              title={t("dock.modeTabsTitle")}
             >
-              เต็มช่อง
+              {t("dock.modeTabs")}
             </button>
             <button
               type="button"
               className={`dock-group-mode-btn${sideGroupMode === "columns" ? " is-on" : ""}`}
               aria-pressed={sideGroupMode === "columns"}
               onClick={() => setSideGroupMode("columns")}
-              title="วาง 2 แผงเคียงกันเต็มความสูง"
+              title={t("dock.modeColsTitle")}
             >
-              2 คอลัมน์
+              {t("dock.modeCols")}
             </button>
             <button
               type="button"
               className={`dock-group-mode-btn${sideGroupMode === "stack" ? " is-on" : ""}`}
               aria-pressed={sideGroupMode === "stack"}
               onClick={() => setSideGroupMode("stack")}
-              title="ซ้อนบน-ล่างพร้อมเส้นลากปรับความสูง"
+              title={t("dock.modeStackTitle")}
             >
-              ซ้อน
+              {t("dock.modeStack")}
             </button>
           </div>
         </div>
@@ -4106,8 +4733,8 @@ export function TradingForecastApp() {
               className="jc-splitter is-v"
               role="separator"
               aria-orientation="vertical"
-              aria-label="ลากปรับสัดส่วนคอลัมน์"
-              title="กดค้างแล้วลากซ้าย-ขวาเพื่อปรับสัดส่วน · ดับเบิลคลิกแบ่งครึ่ง"
+              aria-label={t("dock.resizeColsAria")}
+              title={t("dock.resizeColsTitle")}
               onMouseDown={(e) => startInnerSplitResize("col", e)}
               onDoubleClick={() => setSideSplitRatio(0.48)}
             />
@@ -4125,8 +4752,8 @@ export function TradingForecastApp() {
               className="jc-splitter is-h"
               role="separator"
               aria-orientation="horizontal"
-              aria-label="ลากปรับความสูงระหว่าง 2 แผง"
-              title="กดค้างแล้วลากขึ้น-ลงเพื่อปรับความสูง · ดับเบิลคลิกแบ่งครึ่ง"
+              aria-label={t("dock.resizeSplitAria")}
+              title={t("dock.resizeSplitTitle")}
               onMouseDown={(e) => startInnerSplitResize("row", e)}
               onDoubleClick={() => setSideSplitRatio(0.48)}
             />
@@ -4167,13 +4794,13 @@ export function TradingForecastApp() {
               JCHART
               <LiveTelemetry tone={liveTone} />
             </h1>
-            <span>กราฟคริปโตและพยากรณ์ราคา</span>
+            <span>{t("app.subtitle")}</span>
           </div>
         </div>
 
         <div className="jc-sym-grp">
-          <div className="jc-seg-box jc-market-seg" role="group" aria-label="เลือกตลาดซื้อขาย">
-            <span className="jc-seg-label">ตลาด</span>
+          <div className="jc-seg-box jc-market-seg" role="group" aria-label={t("app.marketGroup")}>
+            <span className="jc-seg-label">{t("app.market")}</span>
             {MARKET_OPTIONS.map((m) => (
               <button
                 key={m}
@@ -4183,10 +4810,10 @@ export function TradingForecastApp() {
                 onClick={() => handleSelectMarket(m)}
                 title={
                   m === "um_futures"
-                    ? "ตลาดสัญญาถาวร (Futures)"
+                    ? t("app.marketFutures")
                     : m === "spot"
-                      ? "ตลาดซื้อขายทันที (Spot)"
-                      : "ตลาดโทเคน Alpha"
+                      ? t("app.marketSpot")
+                      : t("app.marketAlpha")
                 }
               >
                 {MARKET_LABELS[m]}
@@ -4200,43 +4827,43 @@ export function TradingForecastApp() {
               className="jc-sym-btn"
               onClick={() => setPickerOpen((v) => !v)}
               aria-expanded={pickerOpen}
-              title={`คลิกเพื่อค้นหาและเปลี่ยนเหรียญจากฐานข้อมูลตลาดสด (${MARKET_LABELS[market]})`}
+              title={t("app.symbolPickTitle", { market: MARKET_LABELS[market] })}
             >
               <span>{coin}<small>/USDT</small></span>
               <span className="jc-sym-caret" aria-hidden="true">▾</span>
             </button>
 
             {pickerOpen && (
-              <div className="jc-popover" role="dialog" aria-label="ค้นหาเหรียญตลาดสด">
+              <div className="jc-popover" role="dialog" aria-label={t("app.symbolDialog")}>
                 <input
                   type="search"
                   className="jc-input"
                   autoFocus
-                  placeholder="พิมพ์ชื่อเหรียญ เช่น BTC, ETH, PEPE…"
+                  placeholder={t("app.symbolPlaceholder")}
                   value={pickerQuery}
                   onChange={(e) => setPickerQuery(e.target.value)}
                 />
-                <div className="jc-pop-tabs" role="group" aria-label="ตัวกรองค้นหาเหรียญ">
+                <div className="jc-pop-tabs" role="group" aria-label={t("app.symbolFilter")}>
                   <button
                     type="button"
                     className={`jc-pop-tab${pickerFilter === "all" ? " is-on" : ""}`}
                     onClick={() => setPickerFilter("all")}
                   >
-                    ทั้งหมด ({symbols.length})
+                    {t("app.tabAll", { n: symbols.length })}
                   </button>
                   <button
                     type="button"
                     className={`jc-pop-tab${pickerFilter === "fav" ? " is-on" : ""}`}
                     onClick={() => setPickerFilter("fav")}
                   >
-                    ★ โปรด ({favSet.size})
+                    ★ {t("app.tabFav", { n: favSet.size })}
                   </button>
                   <button
                     type="button"
                     className={`jc-pop-tab${pickerFilter === "recent" ? " is-on" : ""}`}
                     onClick={() => setPickerFilter("recent")}
                   >
-                    🕒 ล่าสุด ({recent.length})
+                    🕒 {t("app.tabRecent", { n: recent.length })}
                   </button>
                 </div>
                 <div className="jc-pop-list">
@@ -4261,7 +4888,7 @@ export function TradingForecastApp() {
                             <button
                               type="button"
                               className={`sc-star-btn${starred ? " is-fav" : ""}`}
-                              aria-label={starred ? `นำดาวออกจาก ${item.coin}` : `ติดดาว ${item.coin}`}
+                              aria-label={starred ? t("app.unstarAria", { coin: item.coin }) : t("app.starAria", { coin: item.coin })}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 handleToggleFavorite(item.symbol);
@@ -4280,7 +4907,7 @@ export function TradingForecastApp() {
                     })
                   ) : (
                     <div className="fc-meta">
-                      {symbolsLoading ? "กำลังโหลดรายชื่อเหรียญ…" : "ไม่พบเหรียญในรายการนี้"}
+                      {symbolsLoading ? t("app.symbolsLoading") : t("app.symbolsEmpty")}
                     </div>
                   )}
                 </div>
@@ -4293,9 +4920,9 @@ export function TradingForecastApp() {
             className={`btn btn-sm jc-fav-btn${isCurrentFav ? " is-fav" : ""}`}
             aria-pressed={isCurrentFav}
             onClick={() => handleToggleFavorite(symbol)}
-            title={isCurrentFav ? `นำ ${coin} ออกจากรายการโปรด` : `ติดดาว ${coin} ในรายการโปรด`}
+            title={isCurrentFav ? t("app.favRemoveTitle", { coin }) : t("app.favAddTitle", { coin })}
           >
-            {isCurrentFav ? "★ โปรด" : "☆ ติดดาว"}
+            {isCurrentFav ? `★ ${t("app.favOn")}` : `☆ ${t("app.favOff")}`}
           </button>
 
           {latest && (
@@ -4313,30 +4940,30 @@ export function TradingForecastApp() {
 
           <span
             className="jc-live-tag"
-            title={`ระบบแคชความเร็วสูง (${cacheTag}) + ซิงก์ข้อมูลล่าสุดอัตโนมัติ + ปรับความลื่นไหลตามเครื่อง (${PERF_PROFILES[perfTier].labelTh}${liveFps ? ` · ${liveFps} FPS` : ""})`}
+            title={t("app.liveTitle", { cache: cacheTag, perf: `${t(`perf.${perfTier}` as I18nKey)}${liveFps ? ` · ${liveFps} FPS` : ""}` })}
           >
             <span className="beacon" aria-hidden="true" />
-            {lastSyncLabel ? `ข้อมูลสด · ${lastSyncLabel}` : "ข้อมูลสด · อัตโนมัติ"}
+            {lastSyncMs !== null ? t("app.liveData", { time: formatBkkHms(lastSyncMs, intlLocale) }) : t("app.liveAuto")}
           </span>
 
           {todayVisitors !== null && (
             <span
               className="jc-visitor-tag num"
-              title="จำนวนผู้เข้าใช้งานไม่ซ้ำกันวันนี้ (นับเฉพาะคนจริง รีเซ็ต 00:00 น. เวลาไทย)"
+              title={t("app.visitorsTitle")}
             >
               <svg className="jc-vis-ico" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
                 <circle cx="8" cy="5.2" r="2.6" />
                 <path d="M2.8 13.4c.5-2.5 2.5-3.9 5.2-3.9s4.7 1.4 5.2 3.9" />
               </svg>
-              <span>วันนี้</span>
+              <span>{t("app.visitorsToday")}</span>
               <b><SplitFlap value={todayVisitors.toLocaleString("en-US")} compact resetKey="visitors" /></b>
-              <span>คน</span>
+              <span>{t("app.visitorsUnit")}</span>
             </span>
           )}
         </div>
 
         <div className="jc-ctrl-grp">
-          <div className="jc-seg-box" role="group" aria-label="เลือก Timeframe">
+          <div className="jc-seg-box" role="group" aria-label={t("app.tfGroup")}>
             {KLINE_INTERVALS.map((tf) => (
               <button
                 key={tf}
@@ -4350,8 +4977,8 @@ export function TradingForecastApp() {
             ))}
           </div>
 
-          <div className="jc-seg-box" role="group" aria-label="ระยะพยากรณ์ล่วงหน้า">
-            <span className="jc-seg-label">พยากรณ์</span>
+          <div className="jc-seg-box" role="group" aria-label={t("app.horizonGroup")}>
+            <span className="jc-seg-label">{t("app.forecast")}</span>
             {FORECAST_HORIZONS.map((h) => (
               <button
                 key={h}
@@ -4359,7 +4986,7 @@ export function TradingForecastApp() {
                 className={`jc-seg-btn${horizon === h ? " is-on" : ""}`}
                 aria-pressed={horizon === h}
                 onClick={() => setHorizon(h)}
-                title={`พยากรณ์ล่วงหน้า ${h} แท่ง`}
+                title={t("app.horizonTitle", { n: h })}
               >
                 +{h}
               </button>
@@ -4371,36 +4998,46 @@ export function TradingForecastApp() {
             className="btn btn-sm btn-top"
             onClick={focusForecast}
             disabled={loading || barCount === 0}
-            title="ซูมดูช่วงปัจจุบันพร้อมเส้นพยากรณ์ล่วงหน้า"
+            title={t("app.focusForecastTitle")}
           >
-            โฟกัสพยากรณ์
+            {t("app.focusForecast")}
           </button>
           <button
             type="button"
             className="btn btn-sm btn-top"
             onClick={() => refs.current?.chart.timeScale().fitContent()}
-            disabled={loading || barCount === 0}
-            title={`ซูมดูแท่งเทียนทั้งหมด ${barCount || KLINE_HISTORY_LIMIT} แท่ง`}
+            disabled={loading || barCount === 0 || isMultiChart}
+            title={t("app.viewAllTitle", { n: barCount || KLINE_HISTORY_LIMIT })}
           >
-            ดูทั้งหมด
+            {t("app.viewAll")}
+          </button>
+          <button
+            type="button"
+            className={`btn btn-sm btn-top jc-replay-trigger-btn${replayMode !== "idle" ? " is-panel-on" : ""}`}
+            onClick={handleEnterReplay}
+            aria-pressed={replayMode !== "idle"}
+            disabled={loading || barCount < 12}
+            title={replayMode === "idle" ? t("app.replayOnTitle") : t("app.replayOffTitle")}
+          >
+            ⏪ {t("app.replay")}
           </button>
           <button
             type="button"
             className={`btn btn-sm btn-top${panels.forecast.open ? " is-panel-on" : ""}`}
             onClick={() => handleTogglePanelOpen("forecast")}
             aria-pressed={panels.forecast.open}
-            title="เปิด/ปิดหน้าต่างพยากรณ์ราคา"
+            title={t("app.panelForecastTitle")}
           >
-            📊 พยากรณ์
+            📊 {t("app.panelForecast")}
           </button>
           <button
             type="button"
             className={`btn btn-sm btn-top${panels.scanner.open ? " is-panel-on" : ""}`}
             onClick={() => handleTogglePanelOpen("scanner")}
             aria-pressed={panels.scanner.open}
-            title="เปิด/ปิดตารางตลาดเหรียญ"
+            title={t("app.panelMarketTitle")}
           >
-            📋 ตลาด ({symbols.length || "…"})
+            📋 {t("app.panelMarket", { n: symbols.length || "…" })}
           </button>
 
           <MarketRegimeStrip regime={regime} />
@@ -4419,9 +5056,9 @@ export function TradingForecastApp() {
               className={`btn btn-sm btn-top jc-alerts-btn${alertsOpen ? " is-panel-on" : ""}`}
               aria-expanded={alertsOpen}
               onClick={() => setAlertsOpen((v) => !v)}
-              title="ตั้งค่าแจ้งเตือนราคาเป้าหมายพร้อมเสียงและแจ้งเตือนเบราว์เซอร์"
+              title={t("app.alertsTitle")}
             >
-              🔔 แจ้งเตือน
+              🔔 {t("app.alerts")}
               {activeAlertsCount > 0 && <span className="jc-alerts-badge num">{activeAlertsCount}</span>}
             </button>
             {alertsOpen && (
@@ -4440,15 +5077,42 @@ export function TradingForecastApp() {
             )}
           </div>
 
+          <div className="jc-layout-wrap" ref={layoutWrapRef}>
+            <button
+              type="button"
+              className={`btn btn-sm btn-top jc-layout-btn${layoutMenuOpen || isMultiChart ? " is-panel-on" : ""}`}
+              aria-expanded={layoutMenuOpen}
+              onClick={() => setLayoutMenuOpen((v) => !v)}
+              title={t("app.layoutTitle", { preset: layoutPresetName(activeLayoutPreset, t, locale) })}
+            >
+              <LayoutPresetIcon preset={activeLayoutPreset} size={18} />
+              <span>{t("app.layout")}</span>
+              {isMultiChart && <span className="jc-layout-count num">{activeLayoutPreset.count}</span>}
+            </button>
+            {layoutMenuOpen && (
+              <LayoutMenuPopover
+                layoutId={activeLayoutPreset.id}
+                sync={chartSync}
+                onSelectLayout={handleSelectLayout}
+                onToggleSync={handleToggleChartSync}
+                onClose={() => setLayoutMenuOpen(false)}
+              />
+            )}
+          </div>
+
           <ThemeToggle />
+
+          <LanguageSwitcher />
+
+          <FontSizeControl />
 
           <a
             className="btn jc-github-link"
             href="https://github.com/jaturapornchai/jchart"
             target="_blank"
             rel="noopener noreferrer"
-            title="ดูซอร์สโค้ด JChart บน GitHub"
-            aria-label="เปิดโปรเจกต์ JChart บน GitHub"
+            title={t("app.githubTitle")}
+            aria-label={t("app.githubAria")}
           >
             <svg className="jc-gh-ico" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
               <path
@@ -4461,28 +5125,28 @@ export function TradingForecastApp() {
         </div>
       </header>
 
-      <div className="jc-coins-bar" role="navigation" aria-label="แถบเลือกเหรียญเร็วและประวัติล่าสุด">
-        <div className="jc-qmode-seg" role="group" aria-label="โหมดรายการเหรียญเร็ว">
+      <div className="jc-coins-bar" role="navigation" aria-label={t("app.coinsBarAria")}>
+        <div className="jc-qmode-seg" role="group" aria-label={t("app.qmodeAria")}>
           <button
             type="button"
             className={`jc-qmode-btn${quickMode === "fav" ? " is-on" : ""}`}
             onClick={() => setQuickMode("fav")}
           >
-            ★ โปรด ({favSet.size})
+            ★ {t("app.tabFav", { n: favSet.size })}
           </button>
           <button
             type="button"
             className={`jc-qmode-btn${quickMode === "recent" ? " is-on" : ""}`}
             onClick={() => setQuickMode("recent")}
           >
-            🕒 ล่าสุด ({recent.length})
+            🕒 {t("app.tabRecent", { n: recent.length })}
           </button>
           <button
             type="button"
             className={`jc-qmode-btn${quickMode === "popular" ? " is-on" : ""}`}
             onClick={() => setQuickMode("popular")}
           >
-            🔥 ยอดนิยม
+            🔥 {t("app.tabPopular")}
           </button>
         </div>
 
@@ -4501,7 +5165,7 @@ export function TradingForecastApp() {
                   <button
                     type="button"
                     className={`coin-pill-star${starred ? " is-fav" : ""}`}
-                    aria-label={starred ? `นำดาวออกจาก ${c}` : `ติดดาว ${c}`}
+                    aria-label={starred ? t("app.unstarAria", { coin: c }) : t("app.starAria", { coin: c })}
                     onClick={() => handleToggleFavorite(sym)}
                   >
                     {starred ? "★" : "☆"}
@@ -4532,8 +5196,8 @@ export function TradingForecastApp() {
           ) : (
             <span className="jc-coins-empty">
               {quickMode === "fav"
-                ? "ยังไม่มีเหรียญติดดาว — กด ☆ ที่เหรียญเพื่อเพิ่ม"
-                : "ยังไม่มีประวัติการเลือกเหรียญ"}
+                ? t("app.favEmpty")
+                : t("app.recentEmpty")}
             </span>
           )}
         </div>
@@ -4544,40 +5208,40 @@ export function TradingForecastApp() {
               type="button"
               className="coin-act-btn"
               onClick={() => setRecent([])}
-              title="ล้างประวัติเหรียญที่เลือกทั้งหมด"
+              title={t("app.clearHistoryTitle")}
             >
-              ล้างประวัติ
+              {t("app.clearHistory")}
             </button>
           )}
           <button
             type="button"
             className="coin-act-btn"
             onClick={() => setPickerOpen(true)}
-            title="เปิดหน้าต่างค้นหาเหรียญทั้งหมด"
+            title={t("app.searchBtnTitle")}
           >
-            + ค้นหา
+            + {t("app.searchBtn")}
           </button>
           <span
             className="jc-save-pill"
-            title={restoredNotice ?? "ระบบบันทึกเหรียญ, TF, อินดิเคเตอร์, ซูมกราฟ และตำแหน่งหน้าต่างทั้งหมดให้อัตโนมัติ"}
+            title={restoredNotice ? (restoredNotice.kind === "restored" ? t("app.restored", { coin: restoredNotice.coin, tf: restoredNotice.tf }) : t("app.resetDone")) : t("app.saveAllTitle")}
           >
-            💾 จำค่าทั้งหมด
+            💾 {t("app.saveAll")}
           </span>
           <button
             type="button"
             className="coin-act-btn"
             onClick={handleResetWorkspace}
-            title="ล้างค่าที่บันทึกไว้ทั้งหมดและกลับสู่หน้าจอเริ่มต้น"
+            title={t("app.resetAllTitle")}
           >
-            ↺ รีเซ็ต
+            ↺ {t("app.resetAll")}
           </button>
         </div>
       </div>
 
       <div className="jc-toolbar">
-        <div className="jc-toggles" role="group" aria-label="เปิด/ปิดอินดิเคเตอร์และพยากรณ์">
+        <div className="jc-toggles" role="group" aria-label={t("tg.group")}>
           <button type="button" className={`ind-pill${showForecast ? " is-on" : ""}`} aria-pressed={showForecast} onClick={() => setShowForecast((v) => !v)}>
-            <span className="ind-sw sw-fc" aria-hidden="true" />เส้นพยากรณ์ (P10–P90)
+            <span className="ind-sw sw-fc" aria-hidden="true" />{t("tg.forecastLine")}
           </button>
           <button
             type="button"
@@ -4586,15 +5250,15 @@ export function TradingForecastApp() {
             disabled={!showForecast}
             onClick={() => setShowModels((v) => !v)}
           >
-            <span className="ind-sw sw-models" aria-hidden="true" />4 โมเดลแยก
+            <span className="ind-sw sw-models" aria-hidden="true" />{t("tg.models")}
           </button>
           <button type="button" className={`ind-pill${showVolume ? " is-on" : ""}`} aria-pressed={showVolume} onClick={() => setShowVolume((v) => !v)}>
-            <span className="ind-sw sw-vol" aria-hidden="true" />ปริมาณซื้อขาย
+            <span className="ind-sw sw-vol" aria-hidden="true" />{t("tg.volume")}
           </button>
           <button type="button" className={`ind-pill${showLrc ? " is-on" : ""}`} aria-pressed={showLrc} onClick={() => setShowLrc((v) => !v)}>
             <span className="ind-sw sw-lrc" aria-hidden="true" />LRC {resolvedLrcLen} (±2σ)
           </button>
-          <div className="jc-lrc-seg" role="group" aria-label="ความยาว LRC">
+          <div className="jc-lrc-seg" role="group" aria-label={t("tg.lrcGroup")}>
             <span className="jc-lrc-lbl">LRC</span>
             {LRC_LENGTH_OPTIONS.map((opt) => (
               <button
@@ -4603,9 +5267,9 @@ export function TradingForecastApp() {
                 className={`jc-lrc-btn${lrcSetting === opt ? " is-on" : ""}`}
                 aria-pressed={lrcSetting === opt}
                 onClick={() => setLrcSetting(opt)}
-                title={opt === "auto" ? "เลือกความยาว LRC อัตโนมัติตาม Timeframe (15m=200, 1H=150, 4H=200, 1D=150)" : `ตั้งความยาว LRC เป็น ${opt} แท่ง`}
+                title={opt === "auto" ? t("tg.lrcAutoTitle") : t("tg.lrcTitle", { n: opt })}
               >
-                {opt === "auto" ? "อัตโนมัติ" : opt}
+                {opt === "auto" ? t("common.auto") : opt}
               </button>
             ))}
           </div>
@@ -4619,14 +5283,14 @@ export function TradingForecastApp() {
             <span className="ind-sw sw-rsi" aria-hidden="true" />RSI 14
           </button>
           <button type="button" className={`ind-pill${showRsiDiv ? " is-on" : ""}`} aria-pressed={showRsiDiv} onClick={() => setShowRsiDiv((v) => !v)}>
-            <span className="ind-sw sw-div" aria-hidden="true" />RSI กลับตัว{divCount > 0 ? ` (${divCount})` : ""}
+            <span className="ind-sw sw-div" aria-hidden="true" />{t("tg.rsiDiv")}{divCount > 0 ? ` (${divCount})` : ""}
           </button>
           <button
             type="button"
             className={`ind-pill${showCvd ? " is-on" : ""}`}
             aria-pressed={showCvd}
             onClick={() => setShowCvd((v) => !v)}
-            title="ปริมาณซื้อ-ขายสะสมสุทธิ (CVD) พร้อมสัญญาณ Divergence"
+            title={t("tg.cvdTitle")}
           >
             <span className="ind-sw sw-cvd" aria-hidden="true" />CVD{cvdDivCount > 0 ? ` (${cvdDivCount})` : ""}
           </button>
@@ -4635,7 +5299,7 @@ export function TradingForecastApp() {
             className={`ind-pill${showVpvr ? " is-on" : ""}`}
             aria-pressed={showVpvr}
             onClick={() => setShowVpvr((v) => !v)}
-            title="Volume Profile ช่วงที่มองเห็น (POC / VAH / VAL)"
+            title={t("tg.vpvrTitle")}
           >
             <span className="ind-sw sw-vpvr" aria-hidden="true" />VPVR
           </button>
@@ -4650,9 +5314,9 @@ export function TradingForecastApp() {
                 return next;
               });
             }}
-            title="เปิด/ปิดเส้นวางแผน Long/Short และคำนวณ R:R อัตโนมัติ (ลากเส้นบนกราฟได้)"
+            title={t("tg.riskTitle")}
           >
-            <span className="ind-sw sw-risk" aria-hidden="true" />วางแผนไม้ R:R
+            <span className="ind-sw sw-risk" aria-hidden="true" />{t("tg.risk")}
           </button>
           {showRiskPlan && (
             <button
@@ -4660,9 +5324,9 @@ export function TradingForecastApp() {
               className={`jc-lrc-btn jc-risk-edit-btn${riskPopoverOpen ? " is-on" : ""}`}
               aria-pressed={riskPopoverOpen}
               onClick={() => setRiskPopoverOpen((v) => !v)}
-              title="เปิด/ปิดหน้าต่างปรับค่า Entry / SL / TP / Leverage"
+              title={t("tg.riskAdjustTitle")}
             >
-              ⚙ ปรับ R:R
+              ⚙ {t("tg.riskAdjust")}
             </button>
           )}
           <button
@@ -4670,19 +5334,19 @@ export function TradingForecastApp() {
             className={`ind-pill${showBreakout ? " is-on" : ""}`}
             aria-pressed={showBreakout}
             onClick={() => setShowBreakout((v) => !v)}
-            title="สัญญาณทะลุแนวต้าน / หลุดแนวรับ 20 แท่ง พร้อมเส้นระดับราคาและวอลุ่มยืนยัน"
+            title={t("tg.breakoutTitle")}
           >
-            <span className="ind-sw sw-bo" aria-hidden="true" />ทะลุแนวต้าน / หลุดแนวรับ{boCount > 0 ? ` (${boCount})` : ""}
+            <span className="ind-sw sw-bo" aria-hidden="true" />{t("tg.breakout")}{boCount > 0 ? ` (${boCount})` : ""}
           </button>
           <button
             type="button"
             className={`ind-pill${showFibo ? " is-on" : ""}`}
             aria-pressed={showFibo}
             onClick={() => setShowFibo((v) => !v)}
-            title="เปิด/ปิดระดับ Fibonacci Retracement (0%–100%) และ Extension (127.2%, 161.8%)"
+            title={t("tg.fiboTitle")}
           >
             <span className="ind-sw sw-fibo" aria-hidden="true" />
-            Fibo {activeManualFibo ? "(วาดเอง)" : showFibo ? `${resolvedFiboLookback}` : ""}
+            Fibo {activeManualFibo ? `(${t("tg.fiboManual")})` : showFibo ? `${resolvedFiboLookback}` : ""}
           </button>
           <button
             type="button"
@@ -4690,6 +5354,7 @@ export function TradingForecastApp() {
             aria-pressed={fiboDrawMode !== "idle"}
             onClick={() => {
               if (fiboDrawMode === "idle") {
+                if (replayModeRef.current === "pick") handleExitReplay();
                 setShowFibo(true);
                 setFiboDraftA(null);
                 setFiboDrawMode("pickA");
@@ -4700,15 +5365,15 @@ export function TradingForecastApp() {
             }}
             title={
               fiboDrawMode === "idle"
-                ? "วาด Fibo เอง: คลิกจุดเริ่มต้น A (100%) แล้วคลิกจุดสิ้นสุด B (0%) บนกราฟ"
-                : "กำลังอยู่ในโหมดวาด Fibo · กดอีกครั้งหรือกด Esc เพื่อยกเลิก"
+                ? t("tg.fiboDrawHint")
+                : t("tg.fiboDrawActive")
             }
           >
             <span className="jc-fibo-draw-ico" aria-hidden="true">✏️</span>
-            {fiboDrawMode === "pickA" ? "กำลังวางจุด A…" : fiboDrawMode === "pickB" ? "กำลังวางจุด B…" : "วาดเอง"}
+            {fiboDrawMode === "pickA" ? t("tg.fiboPlaceA") : fiboDrawMode === "pickB" ? t("tg.fiboPlaceB") : t("tg.fiboManual")}
           </button>
           {(showFibo || fiboDrawMode !== "idle") && (
-            <div className="jc-lrc-seg jc-fibo-seg" role="group" aria-label="ตั้งค่า Fibonacci">
+            <div className="jc-lrc-seg jc-fibo-seg" role="group" aria-label={t("tg.fiboGroup")}>
               <span className="jc-lrc-lbl">Fibo</span>
               {activeManualFibo ? (
                 <button
@@ -4721,9 +5386,9 @@ export function TradingForecastApp() {
                       return next;
                     })
                   }
-                  title="ลบ Fibo ที่วาดเองแล้วกลับไปคำนวณ Swing อัตโนมัติ"
+                  title={t("tg.fiboBackAutoTitle")}
                 >
-                  ↺ กลับ Auto
+                  ↺ {t("tg.fiboBackAuto")}
                 </button>
               ) : (
                 FIBO_LOOKBACK_OPTIONS.map((opt) => (
@@ -4735,11 +5400,11 @@ export function TradingForecastApp() {
                     onClick={() => setFiboLookback(opt)}
                     title={
                       opt === "auto"
-                        ? "เลือกจำนวนแท่งย้อนหลังหา Swing High/Low อัตโนมัติตาม Timeframe"
-                        : `หา Swing High/Low จาก ${opt} แท่งล่าสุด`
+                        ? t("tg.fiboLookbackAutoTitle")
+                        : t("tg.fiboLookbackTitle", { n: opt })
                     }
                   >
-                    {opt === "auto" ? "อัตโนมัติ" : opt}
+                    {opt === "auto" ? t("common.auto") : opt}
                   </button>
                 ))
               )}
@@ -4748,7 +5413,7 @@ export function TradingForecastApp() {
                 className={`jc-lrc-btn${showFiboExt ? " is-on" : ""}`}
                 aria-pressed={showFiboExt}
                 onClick={() => setShowFiboExt((v) => !v)}
-                title="แสดงเป้าหมาย Extension 127.2% และ 161.8%"
+                title={t("tg.fiboExtTitle")}
               >
                 Ext
               </button>
@@ -4757,19 +5422,19 @@ export function TradingForecastApp() {
                 className={`jc-lrc-btn${showFiboBg ? " is-on" : ""}`}
                 aria-pressed={showFiboBg}
                 onClick={() => setShowFiboBg((v) => !v)}
-                title="เปิด/ปิดแถบสีพื้นหลังโซน Fibonacci"
+                title={t("tg.fiboBandTitle")}
               >
-                แถบสี
+                {t("tg.fiboBand")}
               </button>
             </div>
           )}
         </div>
         <span className="jc-hint">
           {loadingOlder
-            ? `กำลังโหลดอดีตเพิ่ม… (มี ${barCount.toLocaleString("en-US")} แท่ง)`
+            ? t("st.loadingMore", { n: barCount.toLocaleString(intlLocale) })
             : barCount > 0
-              ? `ย้อนหลัง ${barCount.toLocaleString("en-US")} แท่ง${hasMoreHistory ? " · เลื่อนซ้ายโหลดเพิ่มอัตโนมัติ" : " (ครบทั้งหมด)"} · เวลาไทย (UTC+7)`
-              : "เวลาไทย (UTC+7)"}
+              ? t("st.history", { n: barCount.toLocaleString(intlLocale), extra: hasMoreHistory ? t("st.historyMore") : t("st.historyAll") })
+              : t("st.thaiTime")}
         </span>
       </div>
 
@@ -4793,8 +5458,8 @@ export function TradingForecastApp() {
                 className="jc-splitter is-h"
                 role="separator"
                 aria-orientation="horizontal"
-                aria-label="ลากปรับความสูงแผงด้านบน"
-                title="กดค้างแล้วลากขึ้น-ลงเพื่อปรับความสูง · ดับเบิลคลิกคืนค่าเริ่มต้น"
+                aria-label={t("pane.resizeTopAria")}
+                title={t("pane.resizeHeightTitle")}
                 onMouseDown={(e) => startSlotSplitterResize(topPanels, "top", e)}
                 onDoubleClick={() => topPanels.forEach((id) => handleChangeDock(id, "top"))}
               />
@@ -4805,7 +5470,7 @@ export function TradingForecastApp() {
         <div className="jc-ws-mid">
           {renderSideSlot("left", leftPanels)}
 
-          <div className="jc-chart-col" ref={chartColRef}>
+          <div className={`jc-chart-col${isMultiChart ? " is-multi" : ""}`} ref={chartColRef}>
             <ChartHud
               symbol={symbol}
               latest={latest}
@@ -4824,15 +5489,75 @@ export function TradingForecastApp() {
               hudUpdaterRef={hudUpdaterRef}
             />
 
-            <div ref={stageRef} className={`jc-stage${fiboDrawMode !== "idle" ? " is-drawing" : ""}`} />
+            <div
+              ref={stageRef}
+              className={`jc-stage${fiboDrawMode !== "idle" ? " is-drawing" : ""}${replayMode === "pick" ? " is-replay-pick" : ""}`}
+            />
+
+            {isMultiChart && (
+              <MultiChartGrid
+                preset={activeLayoutPreset}
+                slots={resolvedChartSlots}
+                activeSlotIndex={activeSlotIndex}
+                market={market}
+                theme={theme}
+                sync={chartSync}
+                showVolume={showVolume}
+                showEma921={showEma921}
+                showLrc={showLrc}
+                symbolOptions={symbolOptions}
+                livePrices={livePriceMap}
+                onSelectSlot={handleSelectSlot}
+                onSlotSymbolChange={handleSlotSymbolChange}
+                onSlotIntervalChange={handleSlotIntervalChange}
+                onSwapSlots={handleSwapSlots}
+              />
+            )}
+
+            {!isMultiChart && replayMode !== "idle" && (
+              <ReplayBar
+                mode={replayMode}
+                playing={replayPlaying}
+                speed={replaySpeed}
+                currentIndex={replayIndex}
+                totalBars={replayTotalBars}
+                currentTimeLabel={
+                  replayIndex >= 0 && masterReplayCandlesRef.current[replayIndex]
+                    ? formatBkkCrosshair(masterReplayCandlesRef.current[replayIndex].time, intlLocale)
+                    : latest
+                      ? formatBkkCrosshair(latest.time, intlLocale)
+                      : "-"
+                }
+                currentPrice={
+                  replayIndex >= 0 && masterReplayCandlesRef.current[replayIndex]
+                    ? masterReplayCandlesRef.current[replayIndex].close
+                    : latest
+                      ? latest.close
+                      : null
+                }
+                precision={precision}
+                paper={replayPaper}
+                onPickCut={handlePickCut}
+                onStepBack={handleReplayStepBack}
+                onTogglePlay={handleReplayTogglePlay}
+                onStepForward={handleReplayStepForward}
+                onSpeedChange={setReplaySpeed}
+                onScrub={handleReplayScrub}
+                onBuy={handleReplayBuy}
+                onSell={handleReplaySell}
+                onClosePosition={handleReplayClosePos}
+                onResetPaper={handleReplayResetPaper}
+                onExit={handleExitReplay}
+              />
+            )}
 
             {fiboDrawMode !== "idle" && (
               <div className="fibo-draw-banner" role="status">
                 <span className="fibo-draw-dot" aria-hidden="true" />
                 <span>
                   {fiboDrawMode === "pickA"
-                    ? "โหมดวาด Fibo: คลิกบนกราฟเพื่อวางจุดเริ่มต้น A (100%)"
-                    : "วางจุด A แล้ว — คลิกบนกราฟเพื่อวางจุดสิ้นสุด B (0%)"}
+                    ? t("fibo.drawStartBanner")
+                    : t("fibo.drawEndBanner")}
                 </span>
                 <button
                   type="button"
@@ -4842,7 +5567,7 @@ export function TradingForecastApp() {
                     setFiboDrawMode("idle");
                   }}
                 >
-                  ยกเลิก (Esc)
+                  {t("fibo.cancel")}
                 </button>
               </div>
             )}
@@ -4852,19 +5577,19 @@ export function TradingForecastApp() {
               if (!showControls || m.height < 26) return null;
               const label =
                 m.id === "price"
-                  ? "ราคา"
+                  ? t("pane.price")
                   : m.id === "volume"
-                    ? "ปริมาณซื้อขาย"
+                    ? t("pane.volume")
                     : m.id === "rsi"
                       ? "RSI 14"
-                      : "CVD (เดลต้า)";
+                      : t("pane.cvd");
               return (
                 <div
                   key={m.id}
                   className="pane-ctrl"
                   style={{ top: `${Math.round(m.top + 6)}px` }}
                   role="group"
-                  aria-label={`จัดการช่อง ${label}`}
+                  aria-label={t("pane.manageAria", { label })}
                 >
                   <span className="pane-ctrl-lbl">{label}</span>
                   {m.id === "price" && showVolume && volumeMerged && (
@@ -4872,9 +5597,9 @@ export function TradingForecastApp() {
                       type="button"
                       className="pane-ctrl-btn is-merge"
                       onClick={() => setVolumeMerged(false)}
-                      title="แยกปริมาณซื้อขายออกเป็นช่องปรับความสูงอิสระ"
+                      title={t("pane.splitVolumeTitle")}
                     >
-                      แยกวอลุ่ม ⊞
+                      {t("pane.splitVolume")} ⊞
                     </button>
                   )}
                   {m.id === "price" && showRsi && rsiMerged && (
@@ -4882,9 +5607,9 @@ export function TradingForecastApp() {
                       type="button"
                       className="pane-ctrl-btn is-merge"
                       onClick={() => setRsiMerged(false)}
-                      title="แยก RSI 14 ออกเป็นช่องปรับความสูงอิสระ"
+                      title={t("pane.splitRsiTitle")}
                     >
-                      แยก RSI ⊞
+                      {t("pane.splitRsi")} ⊞
                     </button>
                   )}
                   {(m.id === "volume" || m.id === "rsi") && (
@@ -4892,9 +5617,9 @@ export function TradingForecastApp() {
                       type="button"
                       className="pane-ctrl-btn is-merge"
                       onClick={() => (m.id === "volume" ? setVolumeMerged(true) : setRsiMerged(true))}
-                      title={`รวม ${label} เข้ากับกราฟราคา`}
+                      title={t("pane.mergeTitle", { label })}
                     >
-                      ⊟ รวม
+                      ⊟ {t("pane.merge")}
                     </button>
                   )}
                   {paneMetrics.length > 1 && (
@@ -4904,8 +5629,8 @@ export function TradingForecastApp() {
                         className="pane-ctrl-btn"
                         disabled={idx === 0}
                         onClick={() => handleMovePane(m.id, "up")}
-                        title={`เลื่อน ${label} ขึ้น`}
-                        aria-label={`เลื่อน ${label} ขึ้น`}
+                        title={t("pane.moveUp", { label })}
+                        aria-label={t("pane.moveUp", { label })}
                       >
                         ▲
                       </button>
@@ -4914,8 +5639,8 @@ export function TradingForecastApp() {
                         className="pane-ctrl-btn"
                         disabled={idx === paneMetrics.length - 1}
                         onClick={() => handleMovePane(m.id, "down")}
-                        title={`เลื่อน ${label} ลง`}
-                        aria-label={`เลื่อน ${label} ลง`}
+                        title={t("pane.moveDown", { label })}
+                        aria-label={t("pane.moveDown", { label })}
                       >
                         ▼
                       </button>
@@ -4930,8 +5655,8 @@ export function TradingForecastApp() {
                         else if (m.id === "rsi") setShowRsi(false);
                         else if (m.id === "cvd") setShowCvd(false);
                       }}
-                      title={`ซ่อนช่อง ${label}`}
-                      aria-label={`ซ่อนช่อง ${label}`}
+                      title={t("pane.hide", { label })}
+                      aria-label={t("pane.hide", { label })}
                     >
                       ✕
                     </button>
@@ -4959,7 +5684,7 @@ export function TradingForecastApp() {
                   type="button"
                   className="btn btn-xs"
                   onClick={() => setAlertToast(null)}
-                  aria-label="ปิดการแจ้งเตือน"
+                  aria-label={t("common.dismiss")}
                 >
                   ✕
                 </button>
@@ -4970,14 +5695,14 @@ export function TradingForecastApp() {
               <div className="chart-overlay" role="status">
                 <RadarSweep />
                 <span className="chart-overlay-txt">
-                  <span className="spin" aria-hidden="true" /> กำลังโหลดกราฟ {coin}/USDT ({TF_LABELS[interval]})…
+                  <span className="spin" aria-hidden="true" /> {t("chart.loading", { coin, tf: TF_LABELS[interval] })}
                 </span>
               </div>
             )}
             {!loading && error && (
               <div className="chart-overlay is-err" role="alert">
-                <span className="chart-overlay-txt">{error}</span>
-                <button type="button" className="btn btn-sm btn-gold" onClick={() => void fetchKlines(true, true)}>ลองใหม่</button>
+                <span className="chart-overlay-txt">{t("chart.fetchFail", { symbol: error.symbol, tf: error.tf })}</span>
+                <button type="button" className="btn btn-sm btn-gold" onClick={() => void fetchKlines(true, true)}>{t("common.retry")}</button>
               </div>
             )}
           </div>
@@ -4995,8 +5720,8 @@ export function TradingForecastApp() {
                 className="jc-splitter is-h"
                 role="separator"
                 aria-orientation="horizontal"
-                aria-label="ลากปรับความสูงแผงด้านล่าง"
-                title="กดค้างแล้วลากขึ้น-ลงเพื่อปรับความสูง · ดับเบิลคลิกคืนค่าเริ่มต้น"
+                aria-label={t("pane.resizeBottomAria")}
+                title={t("pane.resizeHeightTitle")}
                 onMouseDown={(e) => startSlotSplitterResize(bottomPanels, "bottom", e)}
                 onDoubleClick={() => bottomPanels.forEach((id) => handleChangeDock(id, "bottom"))}
               />
@@ -5015,11 +5740,11 @@ export function TradingForecastApp() {
             style={{ "--drop-side-w": `${dropSideW}px` } as React.CSSProperties}
             aria-hidden="true"
           >
-            <div className={`dock-zone is-left${dragZone.zone === "left" ? " is-hot" : ""}`}>◧ ยึดซ้าย</div>
-            <div className={`dock-zone is-right${dragZone.zone === "right" ? " is-hot" : ""}`}>◨ ยึดขวา</div>
-            <div className={`dock-zone is-top${dragZone.zone === "top" ? " is-hot" : ""}`}>⬒ ยึดบน</div>
-            <div className={`dock-zone is-bottom${dragZone.zone === "bottom" ? " is-hot" : ""}`}>⬓ ยึดล่าง</div>
-            <div className={`dock-zone is-float${dragZone.zone === "float" ? " is-hot" : ""}`}>❐ ปล่อยเพื่อลอยอิสระ</div>
+            <div className={`dock-zone is-left${dragZone.zone === "left" ? " is-hot" : ""}`}>◧ {t("dock.zoneLeft")}</div>
+            <div className={`dock-zone is-right${dragZone.zone === "right" ? " is-hot" : ""}`}>◨ {t("dock.zoneRight")}</div>
+            <div className={`dock-zone is-top${dragZone.zone === "top" ? " is-hot" : ""}`}>⬒ {t("dock.zoneTop")}</div>
+            <div className={`dock-zone is-bottom${dragZone.zone === "bottom" ? " is-hot" : ""}`}>⬓ {t("dock.zoneBottom")}</div>
+            <div className={`dock-zone is-float${dragZone.zone === "float" ? " is-hot" : ""}`}>❐ {t("dock.zoneFloat")}</div>
           </div>
         )}
       </main>

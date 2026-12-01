@@ -9,6 +9,7 @@ import type {
 } from "lightweight-charts";
 import { calcRiskPlan, type RiskPlanInput } from "./cryptoIndicators.ts";
 import { formatChartPrice } from "./indicators.ts";
+import { readDocumentFontScale } from "./fontScale.ts";
 
 export type RiskHandleKind = "entry" | "sl" | "tp";
 
@@ -22,7 +23,9 @@ export interface RiskPlannerState {
 type AttachedParam = SeriesAttachedParameter<Time, SeriesType>;
 type RenderTarget = Parameters<IPrimitivePaneRenderer["draw"]>[0];
 
-const FONT_MONO = '600 10.5px "JetBrains Mono", Consolas, "SFMono-Regular", Menlo, monospace';
+/** Canvas label font follows the global A-/A+ scale (read at draw time, no CSS zoom). */
+const fontMono = (): string =>
+  `600 ${Math.round(10.5 * readDocumentFontScale() * 10) / 10}px "JetBrains Mono", Consolas, "SFMono-Regular", Menlo, monospace`;
 const PILL_HEIGHT = 19;
 
 interface RiskColors {
@@ -122,11 +125,11 @@ function drawHandlePill(
   bounds: { width: number; height: number },
   showGrip: boolean,
 ): void {
-  ctx.font = FONT_MONO;
+  ctx.font = fontMono();
   const padLeft = showGrip ? 13 : 7;
   const padRight = 8;
   const w = Math.ceil(ctx.measureText(text).width) + padLeft + padRight;
-  const h = PILL_HEIGHT;
+  const h = Math.round(PILL_HEIGHT * readDocumentFontScale());
   const x = Math.max(4, Math.min(rightX - w, bounds.width - w - 4));
   const y = Math.max(2, Math.min(centerY - h / 2, bounds.height - h - 2));
 
@@ -191,6 +194,11 @@ const DEFAULT_STATE: RiskPlannerState = {
 export class RiskPlannerPrimitive implements ISeriesPrimitive<Time> {
   private seriesApi: ISeriesApi<SeriesType, Time> | null = null;
   private requestUpdate: (() => void) | null = null;
+
+  /** Force a repaint (e.g. after the global font scale changed). */
+  redraw(): void {
+    this.requestUpdate?.();
+  }
   private state: RiskPlannerState = DEFAULT_STATE;
   private readonly views: readonly IPrimitivePaneView[];
 

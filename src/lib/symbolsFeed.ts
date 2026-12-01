@@ -12,6 +12,7 @@ import {
   refreshBulkFunding,
 } from "./derivativesFeed.ts";
 import { normalizeMarketType, type MarketType } from "./indicators.ts";
+import { getSharedRedisCache } from "./redisCache.ts";
 import {
   getCachedLive24hSnapshot,
   getCachedLiveTickerSnapshot,
@@ -25,6 +26,12 @@ import {
 export const SYMBOLS_FRESH_TTL_MS = 3_000;
 export const SYMBOLS_BASE_TTL_MS = 30_000;
 export const SYMBOLS_STALE_TTL_MS = 600_000;
+
+export const SYMBOLS_REDIS_TTL_SEC = 300;
+
+export function buildRedisSymbolsKey(market: MarketType): string {
+  return `jc:sym:v1:${market}`;
+}
 
 export interface SymbolsSnapshot {
   market: MarketType;
@@ -170,6 +177,9 @@ async function refreshClickHouseBase(market: MarketType): Promise<SymbolsBaseCac
     const parsed = parseClickHouseSymbolBases(rows);
     const next: SymbolsBaseCache = { updatedAt: Date.now(), rows: parsed };
     slot.base = next;
+    void getSharedRedisCache()
+      .setJson(buildRedisSymbolsKey(market), next, SYMBOLS_REDIS_TTL_SEC)
+      .catch(() => {});
     return next;
   })();
 
@@ -193,6 +203,35 @@ export function getCachedSymbolsSnapshot(market: MarketType = "um_futures"): Sym
     return buildCombinedSnapshot(safeMarket, base, null, null);
   }
   return buildCombinedSnapshot(safeMarket, base, getCachedLive24hSnapshot(), getCachedLiveTickerSnapshot());
+}
+
+/**
+ * L2 lookup for a cold process: when the in-memory base is missing, hydrate it from Redis BEFORE touching ClickHouse.
+ * Returns null on L1 presence / Redis miss / expired. A base older than SYMBOLS_BASE_TTL_MS is served as-is while
+ * a background refresh runs; otherwise live overlays (and funding) are composed via the normal refresh path.
+ */
+export async function getSymbolsFromRedis(market: MarketType = "um_futures"): Promise<SymbolsSnapshot | null> {
+  const safeMarket = normalizeMarketType(market) ?? "um_futures";
+  const slot = getMarketSlot(safeMarket);
+  if (slot.base) return null;
+  const redis = getSharedRedisCache();
+  if (!redis.isEnabled()) return null;
+
+  const entry = await redis.getJson<SymbolsBaseCache>(buildRedisSymbolsKey(safeMarket));
+  if (!entry || typeof entry.updatedAt !== "number" || !Array.isArray(entry.rows) || entry.rows.length === 0) {
+    return null;
+  }
+  const ageMs = Math.max(0, Date.now() - entry.updatedAt);
+  if (ageMs > SYMBOLS_STALE_TTL_MS) return null;
+  if (!slot.base) {
+    slot.base = entry;
+  }
+
+  if (ageMs >= SYMBOLS_BASE_TTL_MS) {
+    void refreshSymbols(false, safeMarket).catch(() => {});
+    return getCachedSymbolsSnapshot(safeMarket);
+  }
+  return refreshSymbols(false, safeMarket).catch(() => getCachedSymbolsSnapshot(safeMarket));
 }
 
 /** Return age in ms of the underlying ClickHouse base metrics (for SWR triggering). */

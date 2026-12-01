@@ -1,5 +1,6 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from "react";
+import { useI18n } from "@/components/LanguageProvider";
 import { normalizePercentages, redistributeColumnPercentages } from "@/lib/colwidths";
 
 export { normalizePercentages, redistributeColumnPercentages };
@@ -202,12 +203,13 @@ export function ColumnResizeHandle({
   onStartResize: (colKey: string, e: MouseEvent) => void;
   onResetColumn: (colKey: string) => void;
 }) {
+  const { t } = useI18n();
   return (
     <span
       role="separator"
       aria-orientation="vertical"
-      aria-label={`ปรับความกว้างคอลัมน์ ${colKey}`}
-      title="กดเมาส์ค้างแล้วลากซ้าย-ขวา · ดับเบิลคลิกคืนค่าเริ่มต้น"
+      aria-label={t("rt.resizeAria", { col: colKey })}
+      title={t("rt.resizeTitle")}
       className={`col-resizer${isActive ? " is-active" : ""}`}
       onMouseDown={(e) => onStartResize(colKey, e)}
       onClick={(e) => e.stopPropagation()}
@@ -228,6 +230,7 @@ export function ResetColumnWidthsButton({
   onReset: () => void;
   testId?: string;
 }) {
+  const { t } = useI18n();
   return (
     <button
       type="button"
@@ -235,9 +238,9 @@ export function ResetColumnWidthsButton({
       disabled={!isCustomized}
       onClick={onReset}
       data-testid={testId}
-      title="คืนความกว้างคอลัมน์ทั้งหมดกลับเป็นสัดส่วน 100% ค่าเริ่มต้น"
+      title={t("rt.resetTitle")}
     >
-      ↺ ค่าเริ่มต้น
+      ↺ {t("rt.reset")}
     </button>
   );
 }

@@ -1,6 +1,8 @@
 "use client";
 
 import type { CSSProperties, MouseEvent as ReactMouseEvent, ReactNode, RefObject } from "react";
+import { useI18n } from "@/components/LanguageProvider";
+import type { I18nKey } from "@/lib/i18n";
 import {
   clampFloatRect,
   detectDockZone,
@@ -25,12 +27,12 @@ interface DockPanelFrameProps {
   children: ReactNode;
 }
 
-const DOCK_BUTTONS: { pos: DockPosition; glyph: string; title: string }[] = [
-  { pos: "left", glyph: "◧", title: "ยึดด้านซ้าย" },
-  { pos: "right", glyph: "◨", title: "ยึดด้านขวา" },
-  { pos: "top", glyph: "⬒", title: "ยึดด้านบน" },
-  { pos: "bottom", glyph: "⬓", title: "ยึดด้านล่าง" },
-  { pos: "float", glyph: "❐", title: "ลอยอิสระ (ลากย้าย/ย่อขยายได้)" },
+const DOCK_BUTTONS: { pos: DockPosition; glyph: string; titleKey: I18nKey }[] = [
+  { pos: "left", glyph: "◧", titleKey: "dock.left" },
+  { pos: "right", glyph: "◨", titleKey: "dock.right" },
+  { pos: "top", glyph: "⬒", titleKey: "dock.top" },
+  { pos: "bottom", glyph: "⬓", titleKey: "dock.bottom" },
+  { pos: "float", glyph: "❐", titleKey: "dock.float" },
 ];
 
 export function DockPanelFrame({
@@ -47,6 +49,7 @@ export function DockPanelFrame({
   headerExtra,
   children,
 }: DockPanelFrameProps) {
+  const { t } = useI18n();
   const isFloat = layout.dock === "float";
 
   const frameStyle: CSSProperties = isFloat
@@ -228,7 +231,7 @@ export function DockPanelFrame({
         className="dock-head"
         onMouseDown={handleHeaderMouseDown}
         onDoubleClick={() => onChangeDock(id, isFloat ? (id === "forecast" ? "right" : "bottom") : "float")}
-        title="กดค้างแล้วลากเพื่อย้ายตำแหน่ง (ซ้าย/ขวา/บน/ล่าง/ลอย) · ดับเบิลคลิกสลับลอย"
+        title={t("dock.dragTitle")}
       >
         {/* decorative specular sheen only — pointer-events:none keeps drag/dock behaviour on .dock-head */}
         <span className="dock-head-sheen" aria-hidden="true" />
@@ -244,8 +247,8 @@ export function DockPanelFrame({
               key={btn.pos}
               type="button"
               className={`dock-ctrl-btn${layout.dock === btn.pos ? " is-on" : ""}`}
-              title={btn.title}
-              aria-label={btn.title}
+              title={t(btn.titleKey)}
+              aria-label={t(btn.titleKey)}
               aria-pressed={layout.dock === btn.pos}
               onClick={() => onChangeDock(id, btn.pos)}
             >
@@ -255,8 +258,8 @@ export function DockPanelFrame({
           <button
             type="button"
             className="dock-ctrl-btn is-close"
-            title="ปิดหน้าต่างนี้ (เปิดใหม่ได้จากแถบบน)"
-            aria-label={`ปิด ${title}`}
+            title={t("dock.closeTitle")}
+            aria-label={t("dock.closeAria", { title })}
             onClick={() => onClose(id)}
           >
             ✕
@@ -270,7 +273,7 @@ export function DockPanelFrame({
         <div
           className="dock-float-resizer"
           onMouseDown={handleFloatResizeMouseDown}
-          title="ลากเพื่อปรับขนาดหน้าต่าง"
+          title={t("dock.resizeTitle")}
           aria-hidden="true"
         />
       )}

@@ -1,6 +1,7 @@
 "use client";
 
-import { useMemo, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { useI18n } from "@/components/LanguageProvider";
 import {
   compareFormattedDecimals,
   flapTokens,
@@ -58,8 +59,8 @@ export function LiveTelemetry({ tone = "flat" }: { tone?: MotionTone }) {
 
 /* ---------- Airport split-flap (Solari board) character motion ---------- */
 
-const FLAP_STAGGER_MS = 38; // snappy left-to-right cascade tuned for the 3-second live tick
-const FLAP_STAGGER_MAX_MS = 360; // cap so even a long label settles well before the next tick
+const FLAP_STAGGER_MS = 55; // unhurried left-to-right cascade so the eye can follow each digit
+const FLAP_STAGGER_MAX_MS = 550; // cap so even a long label settles well before the next tick
 const FLAP_3D_MAX = 16; // longer words fold flat so a nowrap cell keeps its ellipsis
 
 type FlapDir = -1 | 0 | 1;
@@ -87,9 +88,11 @@ interface FlapState {
  * on a centre hinge, left to right; unchanged characters stay perfectly still.
  * `resetKey` marks a brand-new context (another coin, another horizon) — that render lands every
  * character calmly with `dir: 0`, so switching coins never fakes an up/down flip.
- * `compact` drops the two-half leaf overlays entirely: an 11px table cell flips as one crisp
- * GPU card (see `.sf-compact .flap` in globals.css), which kills the half-cut glyph smudge and
- * cuts the animated DOM nodes per character from four to one.
+ * `compact` (11px table cells, coin pills) folds on the exact same centre hinge, only with a
+ * tighter slot (see `.sf-compact .flap` in globals.css).
+ * Once the last flap has finished, a single timer settles the tokens back to plain text while
+ * keeping `gen` — the outer `<span className="sf ...">` is never remounted, so every `.flap`
+ * retires with zero jitter and no tile can stay stuck on screen.
  */
 export function SplitFlap({
   value,
@@ -128,41 +131,61 @@ export function SplitFlap({
   if (cur !== st) setSt(cur);
 
   let k = 0;
-  const delay = () =>
-    ({ "--d": `${Math.min(k++ * FLAP_STAGGER_MS, FLAP_STAGGER_MAX_MS)}ms` }) as CSSProperties;
+  let hasFlips = false;
+  let maxDelay = 0;
+  const delay = () => {
+    const d = Math.min(k++ * FLAP_STAGGER_MS, FLAP_STAGGER_MAX_MS);
+    hasFlips = true;
+    if (d > maxDelay) maxDelay = d;
+    return { "--d": `${d}ms` } as CSSProperties;
+  };
   const tone = cur.dir > 0 ? "up" : cur.dir < 0 ? "down" : "new";
+
+  const nodes = cur.toks.map((t, i) => {
+    if (t.kind === "space") return t.text;
+    if (t.kind === "num") {
+      return (
+        <span key={i} className="sf-num">
+          {t.chars.map((c, j) => {
+            if (!c.flip) return c.text;
+            return (
+              <span key={j} className="flap sf-ch" style={delay()}>
+                {c.text}
+                <FlapOverlays old={c.old} text={c.text} />
+              </span>
+            );
+          })}
+        </span>
+      );
+    }
+    if (!t.flip) return t.text;
+    const flat = graphemes(t.text).length > FLAP_3D_MAX;
+    return (
+      <span key={i} className={flat ? "flap flap-word flap-flat" : "flap flap-word"} style={delay()}>
+        {t.text}
+        {!flat && <FlapOverlays old={t.old} text={t.text} />}
+      </span>
+    );
+  });
+
+  const gen = cur.gen;
+  useEffect(() => {
+    if (!hasFlips) return;
+    // the longest CSS animation on a flap is flapTile (1.7s); retire every tile just after it
+    const timer = setTimeout(() => {
+      setSt((prev) =>
+        prev.gen === gen ? { ...prev, toks: flapTokens(prev.value, prev.value), dir: 0 } : prev,
+      );
+    }, maxDelay + 1800);
+    return () => clearTimeout(timer);
+  }, [hasFlips, maxDelay, gen]);
 
   return (
     <span
       key={cur.gen}
       className={`sf sf-${tone}${compact ? " sf-compact" : ""}${className ? ` ${className}` : ""}`}
     >
-      {cur.toks.map((t, i) => {
-        if (t.kind === "space") return t.text;
-        if (t.kind === "num") {
-          return (
-            <span key={i} className="sf-num">
-              {t.chars.map((c, j) => {
-                if (!c.flip) return c.text;
-                return (
-                  <span key={j} className="flap sf-ch" style={delay()}>
-                    {c.text}
-                    {!compact && <FlapOverlays old={c.old} text={c.text} />}
-                  </span>
-                );
-              })}
-            </span>
-          );
-        }
-        if (!t.flip) return t.text;
-        const flat = graphemes(t.text).length > FLAP_3D_MAX;
-        return (
-          <span key={i} className={flat ? "flap flap-word flap-flat" : "flap flap-word"} style={delay()}>
-            {t.text}
-            {!flat && !compact && <FlapOverlays old={t.old} text={t.text} />}
-          </span>
-        );
-      })}
+      {nodes}
     </span>
   );
 }
@@ -223,9 +246,10 @@ export function ConfidenceRing({
   tone: MotionTone;
   caption: string;
 }) {
+  const { t } = useI18n();
   const pct = clampPct(score);
   return (
-    <div className={`fc-ring tone-${tone}`} role="img" aria-label={`${caption} ${Math.round(pct)} จาก 100`}>
+    <div className={`fc-ring tone-${tone}`} role="img" aria-label={t("mw.ringAria", { caption, pct: Math.round(pct) })}>
       <svg viewBox="0 0 76 76" focusable="false">
         <circle className="fc-ring-track" cx="38" cy="38" r={RING_R} />
         <circle
@@ -319,6 +343,7 @@ export function PriceSpectrum({
   tone: MotionTone;
   format: (v: number) => string;
 }) {
+  const { t } = useI18n();
   const span = p90 - p10;
   const at = (v: number) => (span > 0 ? clampPct(((v - p10) / span) * 100) : 50);
   const innerL = at(p25);
@@ -329,7 +354,7 @@ export function PriceSpectrum({
       <div
         className="spx-track"
         role="img"
-        aria-label={`กรอบราคา P10 ${format(p10)} ถึง P90 ${format(p90)} · ราคาปัจจุบัน ${format(current)} · เป้ากลาง ${format(median)}`}
+        aria-label={t("mw.spectrumAria", { p10: format(p10), p90: format(p90), current: format(current), median: format(median) })}
       >
         <span className="spx-inner" style={{ left: `${innerL}%`, width: `${Math.max(1, innerR - innerL)}%` }} />
         <span className="spx-sweep" />
@@ -343,10 +368,10 @@ export function PriceSpectrum({
           P10 <b className="mono">{format(p10)}</b>
         </span>
         <span className="spx-f">
-          ปัจจุบัน <b className="mono">{format(current)}</b>
+          {t("mw.current")} <b className="mono">{format(current)}</b>
         </span>
         <span className="spx-f gold">
-          เป้ากลาง <b className="mono">{format(median)}</b>
+          {t("hud.median")} <b className="mono">{format(median)}</b>
         </span>
         <span className="spx-f pos">
           P90 <b className="mono">{format(p90)}</b>

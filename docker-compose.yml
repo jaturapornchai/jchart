@@ -5,10 +5,27 @@ services:
     restart: unless-stopped
     network_mode: host
     env_file: .env
+    depends_on:
+      jchart-redis:
+        condition: service_healthy
     environment:
       PORT: "3310"
       HOSTNAME: "0.0.0.0"
       TZ: "Asia/Bangkok"
       VISITORS_DATA_PATH: "/data/visitors.json"
+      REDIS_URL: "redis://127.0.0.1:6380"
     volumes:
       - ./data:/data
+
+  jchart-redis:
+    image: redis:7-alpine
+    container_name: jchart-redis
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6380:6379"
+    command: redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru --save "" --appendonly no --tcp-keepalive 60
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5

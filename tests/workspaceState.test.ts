@@ -5,6 +5,7 @@ import {
   clampFloatRect,
   clampSideWidth,
   createDefaultWorkspaceState,
+  DEFAULT_CHART_SYNC,
   DEFAULT_FAVORITES,
   DEFAULT_PANE_ORDER,
   detectDockZone,
@@ -288,4 +289,54 @@ test("workspaceState: formatRelativeTimeTh formats Thai intervals", () => {
   assert.equal(formatRelativeTimeTh(now - 5 * 60_000, now), "5 นาทีที่แล้ว");
   assert.equal(formatRelativeTimeTh(now - 2 * 3_600_000, now), "2 ชม.ที่แล้ว");
   assert.equal(formatRelativeTimeTh(now - 3 * 86_400_000, now), "3 วันที่แล้ว");
+});
+
+test("workspaceState: chartLayoutId, chartSync, and chartSlots defaults and safe parsing", () => {
+  const def = createDefaultWorkspaceState();
+  assert.equal(def.chartLayoutId, "1");
+  assert.deepEqual(def.chartSync, DEFAULT_CHART_SYNC);
+  assert.deepEqual(def.chartSlots, []);
+
+  const validMulti = parseWorkspaceState(
+    JSON.stringify({
+      chartLayoutId: "2x2",
+      chartSync: { symbol: true, interval: true, crosshair: false, time: true, dateRange: true },
+      chartSlots: [
+        { id: 0, symbol: "btcusdt", interval: "15m" },
+        { id: 1, symbol: "ethusdt", interval: "4h" },
+        { id: 2, symbol: "bad/pair", interval: "1h" },
+        { id: 3, symbol: "solusdt", interval: "3m" },
+      ],
+    }),
+  );
+  assert.equal(validMulti.chartLayoutId, "2x2");
+  assert.deepEqual(validMulti.chartSync, {
+    symbol: true,
+    interval: true,
+    crosshair: false,
+    time: true,
+    dateRange: true,
+  });
+  assert.deepEqual(validMulti.chartSlots, [
+    { id: 0, symbol: "BTCUSDT", interval: "15m" },
+    { id: 1, symbol: "ETHUSDT", interval: "4h" },
+    { id: 3, symbol: "SOLUSDT", interval: "1h" },
+  ]);
+
+  const overMaxSlots = Array.from({ length: 20 }, (_, i) => ({
+    id: i,
+    symbol: `COIN${i}USDT`,
+    interval: "1h",
+  }));
+  const invalidMulti = parseWorkspaceState(
+    JSON.stringify({
+      chartLayoutId: "unknown_99x99",
+      chartSync: { symbol: "yes", crosshair: 0 },
+      chartSlots: overMaxSlots,
+    }),
+  );
+  assert.equal(invalidMulti.chartLayoutId, "1");
+  assert.deepEqual(invalidMulti.chartSync, DEFAULT_CHART_SYNC);
+  assert.equal(invalidMulti.chartSlots.length, 16);
+  assert.equal(invalidMulti.chartSlots[15].symbol, "COIN15USDT");
 });

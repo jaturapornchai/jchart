@@ -2,7 +2,7 @@ import { parseBeforeTs } from "@/lib/clickhouse";
 import { getSharedForecastCache, parseForecastHorizon, parseLrcLengthParam } from "@/lib/forecastCache";
 import { clampLimit, normalizeMarketType, normalizeSymbol, parseInterval } from "@/lib/indicators";
 import { getSharedKlineCache } from "@/lib/klineCache";
-import { queryAndCacheKlines } from "@/lib/klineFeed";
+import { getKlinesWithRedis, queryAndCacheKlines } from "@/lib/klineFeed";
 import {
   applyLivePriceToCandles,
   getCachedLiveTickerSnapshot,
@@ -13,11 +13,14 @@ import {
 export const dynamic = "force-dynamic";
 const NO_STORE = { "Cache-Control": "no-store" };
 
+type CacheTier = "L1" | "L2-REDIS" | "ORIGIN" | "BYPASS";
+
 function buildCacheHeaders(
   status: string,
   ageSec: number,
   hasBefore: boolean,
   fresh: boolean,
+  tier: CacheTier,
   forecastCache?: "HIT" | "COMPUTED",
 ): HeadersInit {
   const cc = fresh
@@ -29,6 +32,7 @@ function buildCacheHeaders(
     "Cache-Control": cc,
     "X-JChart-Cache": status,
     "X-JChart-Cache-Age": String(ageSec),
+    "X-JChart-Cache-Tier": tier,
   };
   if (forecastCache) {
     headers["X-JChart-Forecast-Cache"] = forecastCache;
@@ -66,7 +70,7 @@ export async function GET(req: Request) {
   const lrcLength = parseLrcLengthParam(sp.get("lrc"), interval);
   const useLiveFuturesOverlay = !hasBefore && market === "um_futures";
 
-  const buildPayload = (
+  const buildPayload = async (
     source: string,
     cacheStatus: string,
     rawCandles: Awaited<ReturnType<typeof queryAndCacheKlines>>["candles"],
@@ -80,7 +84,7 @@ export async function GET(req: Request) {
         forecastCache: undefined as "HIT" | "COMPUTED" | undefined,
       };
     }
-    const fcRes = getSharedForecastCache().getOrCompute(symbol, interval, candles, horizon, lrcLength);
+    const fcRes = await getSharedForecastCache().getOrComputeWithRedis(symbol, interval, candles, horizon, lrcLength);
     return {
       body: {
         symbol,
@@ -111,17 +115,25 @@ export async function GET(req: Request) {
   if (!fresh) {
     const cached = getSharedKlineCache().get(symbol, interval, limit, before, Date.now(), market);
     if (cached.status === "HIT" || cached.status === "SLICE") {
-      const { body, forecastCache } = buildPayload("market_cache", cached.status, cached.candles, cached.hasMore, liveTick);
+      const { body, forecastCache } = await buildPayload("market_cache", cached.status, cached.candles, cached.hasMore, liveTick);
       return Response.json(body, {
-        headers: buildCacheHeaders(cached.status, cached.ageSec, hasBefore, false, forecastCache),
+        headers: buildCacheHeaders(cached.status, cached.ageSec, hasBefore, false, "L1", forecastCache),
       });
     }
     if (cached.status === "STALE") {
       // Background revalidation (fire-and-forget deduplicated via inflight)
       void queryAndCacheKlines(symbol, interval, limit, before, market).catch(() => {});
-      const { body, forecastCache } = buildPayload("market_cache", "STALE", cached.candles, cached.hasMore, liveTick);
+      const { body, forecastCache } = await buildPayload("market_cache", "STALE", cached.candles, cached.hasMore, liveTick);
       return Response.json(body, {
-        headers: buildCacheHeaders("STALE", cached.ageSec, hasBefore, false, forecastCache),
+        headers: buildCacheHeaders("STALE", cached.ageSec, hasBefore, false, "L1", forecastCache),
+      });
+    }
+
+    const l2 = await getKlinesWithRedis(symbol, interval, limit, before, market, false);
+    if (l2.status === "HIT" || l2.status === "STALE") {
+      const { body, forecastCache } = await buildPayload("market_cache", l2.status, l2.candles, l2.hasMore, liveTick);
+      return Response.json(body, {
+        headers: buildCacheHeaders(l2.status, l2.ageSec, hasBefore, false, l2.tier, forecastCache),
       });
     }
   }
@@ -132,15 +144,15 @@ export async function GET(req: Request) {
       if (hasBefore) {
         return Response.json(
           { symbol, market, interval, source: "market_feed", cache: "MISS", candles: [], hasMore: false },
-          { headers: buildCacheHeaders("MISS", 0, true, fresh) },
+          { headers: buildCacheHeaders("MISS", 0, true, fresh, fresh ? "BYPASS" : "ORIGIN") },
         );
       }
       return Response.json({ error: "no_data" }, { status: 404, headers: NO_STORE });
     }
     const status = fresh ? "BYPASS" : "MISS";
-    const { body, forecastCache } = buildPayload("market_feed", status, candles, hasMore, liveTick);
+    const { body, forecastCache } = await buildPayload("market_feed", status, candles, hasMore, liveTick);
     return Response.json(body, {
-      headers: buildCacheHeaders(status, 0, hasBefore, fresh, forecastCache),
+      headers: buildCacheHeaders(status, 0, hasBefore, fresh, fresh ? "BYPASS" : "ORIGIN", forecastCache),
     });
   } catch (e) {
     const msg = e instanceof Error ? e.message : "query_error";

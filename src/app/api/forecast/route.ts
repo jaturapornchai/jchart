@@ -1,7 +1,7 @@
 import { getSharedForecastCache, parseForecastHorizon, parseLrcLengthParam } from "@/lib/forecastCache";
 import { normalizeSymbol, parseInterval, type Candle } from "@/lib/indicators";
 import { getSharedKlineCache } from "@/lib/klineCache";
-import { queryAndCacheKlines } from "@/lib/klineFeed";
+import { getKlinesWithRedis, queryAndCacheKlines } from "@/lib/klineFeed";
 import { applyLivePriceToCandles, getLivePriceForSymbol } from "@/lib/liveTickerOverlay";
 
 export const dynamic = "force-dynamic";
@@ -33,8 +33,13 @@ export async function GET(req: Request) {
       void queryAndCacheKlines(symbol, interval, 1500, null).catch(() => {});
       candles = cached.candles;
     } else {
-      const fresh = await queryAndCacheKlines(symbol, interval, 1500, null);
-      candles = fresh.candles;
+      const l2 = await getKlinesWithRedis(symbol, interval, 1500, null, "um_futures", false);
+      if (l2.status === "HIT" || l2.status === "STALE") {
+        candles = l2.candles;
+      } else {
+        const fresh = await queryAndCacheKlines(symbol, interval, 1500, null);
+        candles = fresh.candles;
+      }
     }
 
     if (!candles || candles.length === 0) {
@@ -43,7 +48,7 @@ export async function GET(req: Request) {
 
     const overlaidCandles = applyLivePriceToCandles(candles, interval, getLivePriceForSymbol(symbol));
 
-    const { forecast, cache } = getSharedForecastCache().getOrCompute(
+    const { forecast, cache, tier } = await getSharedForecastCache().getOrComputeWithRedis(
       symbol,
       interval,
       overlaidCandles,
@@ -56,6 +61,7 @@ export async function GET(req: Request) {
         headers: {
           "Cache-Control": "public, max-age=2, s-maxage=3, stale-while-revalidate=30",
           "X-JChart-Forecast-Cache": cache,
+          "X-JChart-Cache-Tier": tier,
         },
       },
     );

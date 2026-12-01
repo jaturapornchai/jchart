@@ -11,6 +11,7 @@ import type {
 } from "lightweight-charts";
 import { buildFiboBands, buildFiboSet, type FiboBandKey, type FiboSet } from "./fibonacci.ts";
 import { formatChartPrice } from "./indicators.ts";
+import { readDocumentFontScale } from "./fontScale.ts";
 
 /** Theme-aware snapshot of everything the Fibonacci canvas layer needs in order to paint one frame. */
 export interface FiboOverlayState {
@@ -47,9 +48,11 @@ const PULSE_RATE = 2.6;
 /** Minimum vertical gap (px) between two level badges before the lower one is dropped. */
 const BADGE_MIN_GAP = 16;
 
-const FONT_UI = '600 11px "Noto Sans Thai", "Segoe UI", Sarabun, system-ui, sans-serif';
-const FONT_MONO = '600 11px "JetBrains Mono", Consolas, "SFMono-Regular", Menlo, monospace';
-const FONT_NODE = '700 9.5px "JetBrains Mono", Consolas, monospace';
+/** Canvas label fonts follow the global A-/A+ scale (read at draw time, no CSS zoom). */
+const scaledPx = (basePx: number): number => Math.round(basePx * readDocumentFontScale() * 10) / 10;
+const fontUi = (): string => `600 ${scaledPx(11)}px "Noto Sans Thai", "Segoe UI", Sarabun, system-ui, sans-serif`;
+const fontMono = (): string => `600 ${scaledPx(11)}px "JetBrains Mono", Consolas, "SFMono-Regular", Menlo, monospace`;
+const fontNode = (): string => `700 ${scaledPx(9.5)}px "JetBrains Mono", Consolas, monospace`;
 
 interface BandTint {
   /** `r, g, b` triple so alpha can be modulated per frame without re-parsing colours. */
@@ -243,8 +246,9 @@ function drawPill(
   bounds: { width: number; height: number },
 ): void {
   ctx.font = style.font;
-  const padX = 7;
-  const h = 17;
+  const fs = readDocumentFontScale();
+  const padX = Math.round(7 * fs);
+  const h = Math.round(17 * fs);
   const w = Math.ceil(ctx.measureText(text).width) + padX * 2;
   let x = align === "right" ? anchorX - w : anchorX;
   x = Math.max(2, Math.min(x, bounds.width - w - 2));
@@ -317,7 +321,14 @@ export class FiboOverlayPrimitive implements ISeriesPrimitive<Time> {
   private seriesApi: ISeriesApi<SeriesType, Time> | null = null;
   private requestUpdate: (() => void) | null = null;
 
+  /** Force a repaint (e.g. after the global font scale changed). */
+  redraw(): void {
+    this.requestUpdate?.();
+  }
+
   private state: FiboOverlayState = DEFAULT_STATE;
+  private pointALabel = "Point A (100%)";
+  private pointBLabel = "Point B (0%)";
   private hover: FiboHoverTarget | null = null;
   private smooth: SmoothPointer | null = null;
 
@@ -367,6 +378,14 @@ export class FiboOverlayPrimitive implements ISeriesPrimitive<Time> {
   }
 
   // --- public API -------------------------------------------------------
+
+  /** Localized anchor-pill captions (set from the UI layer; re-pushed on language change). */
+  setLabels(pointA: string, pointB: string): void {
+    if (this.pointALabel === pointA && this.pointBLabel === pointB) return;
+    this.pointALabel = pointA;
+    this.pointBLabel = pointB;
+    this.requestUpdate?.();
+  }
 
   setState(next: FiboOverlayState): void {
     const prev = this.state;
@@ -610,8 +629,8 @@ export class FiboOverlayPrimitive implements ISeriesPrimitive<Time> {
       ctx,
       sm.x + 14,
       sm.y - 19,
-      `จุด A (100%) · ${formatChartPrice(sm.price, this.state.precision)}`,
-      { bg: c.goldBadgeBg, rim: c.goldBadgeRim, fg: c.goldBadgeText, font: FONT_UI },
+      `${this.pointALabel} · ${formatChartPrice(sm.price, this.state.precision)}`,
+      { bg: c.goldBadgeBg, rim: c.goldBadgeRim, fg: c.goldBadgeText, font: fontUi() },
       "left",
       bounds,
     );
@@ -674,7 +693,7 @@ export class FiboOverlayPrimitive implements ISeriesPrimitive<Time> {
       placed.sort((a, b) => a.y - b.y);
       let lastBadgeY = Number.NEGATIVE_INFINITY;
       for (const badge of placed) {
-        if (!badge.gold && badge.y - lastBadgeY < BADGE_MIN_GAP) continue;
+        if (!badge.gold && badge.y - lastBadgeY < BADGE_MIN_GAP * readDocumentFontScale()) continue;
         lastBadgeY = badge.y;
         drawPill(
           ctx,
@@ -682,8 +701,8 @@ export class FiboOverlayPrimitive implements ISeriesPrimitive<Time> {
           badge.y,
           badge.text,
           badge.gold
-            ? { bg: c.goldBadgeBg, rim: c.goldBadgeRim, fg: c.goldBadgeText, font: FONT_MONO }
-            : { bg: c.badgeBg, rim: c.badgeRim, fg: c.badgeText, font: FONT_MONO },
+            ? { bg: c.goldBadgeBg, rim: c.goldBadgeRim, fg: c.goldBadgeText, font: fontMono() }
+            : { bg: c.badgeBg, rim: c.badgeRim, fg: c.badgeText, font: fontMono() },
           "right",
           bounds,
         );
@@ -713,8 +732,8 @@ export class FiboOverlayPrimitive implements ISeriesPrimitive<Time> {
       ctx,
       sm.x + 14,
       sm.y - 19,
-      `จุด B (0%) · ${formatChartPrice(sm.price, s.precision)}`,
-      { bg: c.goldBadgeBg, rim: c.goldBadgeRim, fg: c.goldBadgeText, font: FONT_UI },
+      `${this.pointBLabel} · ${formatChartPrice(sm.price, s.precision)}`,
+      { bg: c.goldBadgeBg, rim: c.goldBadgeRim, fg: c.goldBadgeText, font: fontUi() },
       "left",
       bounds,
     );
@@ -799,7 +818,7 @@ export class FiboOverlayPrimitive implements ISeriesPrimitive<Time> {
     ctx.strokeStyle = `rgba(${c.halo}, 0.85)`;
     ctx.stroke();
 
-    ctx.font = FONT_NODE;
+    ctx.font = fontNode();
     ctx.fillStyle = c.nodeCore;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";

@@ -2,6 +2,7 @@ import { normalizeMarketType } from "@/lib/indicators";
 import {
   getCachedSymbolsSnapshot,
   getSymbolsBaseAgeMs,
+  getSymbolsFromRedis,
   refreshSymbols,
   SYMBOLS_BASE_TTL_MS,
   SYMBOLS_FRESH_TTL_MS,
@@ -12,12 +13,15 @@ import {
 export const dynamic = "force-dynamic";
 const NO_STORE = { "Cache-Control": "no-store" };
 
+type CacheTier = "L1" | "L2-REDIS" | "ORIGIN" | "BYPASS";
+
 function respondSnapshot(
   req: Request,
   snap: SymbolsSnapshot,
   cacheStatus: "HIT" | "STALE" | "MISS" | "BYPASS",
   ageSec: number,
   fresh: boolean,
+  tier: CacheTier,
 ): Response {
   const ifNoneMatch = req.headers.get("if-none-match")?.trim() ?? "";
   const headers: Record<string, string> = {
@@ -28,6 +32,7 @@ function respondSnapshot(
       : "public, max-age=2, s-maxage=3, stale-while-revalidate=30",
     "X-JChart-Cache": cacheStatus,
     "X-JChart-Cache-Age": String(ageSec),
+    "X-JChart-Cache-Tier": tier,
   };
 
   if (!fresh && ifNoneMatch && ifNoneMatch === snap.etag) {
@@ -69,21 +74,36 @@ export async function GET(req: Request) {
     const ageSec = Math.round(ageMs / 1000);
     const baseStale = getSymbolsBaseAgeMs(now, market) >= SYMBOLS_BASE_TTL_MS;
     if (ageMs < SYMBOLS_FRESH_TTL_MS && !baseStale) {
-      return respondSnapshot(req, cached, "HIT", ageSec, false);
+      return respondSnapshot(req, cached, "HIT", ageSec, false, "L1");
     }
     if (ageMs < SYMBOLS_STALE_TTL_MS) {
       void refreshSymbols(false, market).catch(() => {});
-      return respondSnapshot(req, cached, ageMs < SYMBOLS_FRESH_TTL_MS ? "HIT" : "STALE", ageSec, false);
+      return respondSnapshot(req, cached, ageMs < SYMBOLS_FRESH_TTL_MS ? "HIT" : "STALE", ageSec, false, "L1");
+    }
+  }
+
+  if (!fresh) {
+    const l2 = await getSymbolsFromRedis(market).catch(() => null);
+    if (l2) {
+      const l2AgeMs = Math.max(0, now - l2.updatedAt);
+      return respondSnapshot(
+        req,
+        l2,
+        l2AgeMs < SYMBOLS_FRESH_TTL_MS ? "HIT" : "STALE",
+        Math.round(l2AgeMs / 1000),
+        false,
+        "L2-REDIS",
+      );
     }
   }
 
   try {
     const data = await refreshSymbols(fresh, market);
-    return respondSnapshot(req, data, fresh ? "BYPASS" : "MISS", 0, fresh);
+    return respondSnapshot(req, data, fresh ? "BYPASS" : "MISS", 0, fresh, fresh ? "BYPASS" : "ORIGIN");
   } catch (e) {
     if (cached) {
       const ageSec = Math.round(Math.max(0, now - cached.updatedAt) / 1000);
-      return respondSnapshot(req, cached, "STALE", ageSec, false);
+      return respondSnapshot(req, cached, "STALE", ageSec, false, "L1");
     }
     const msg = e instanceof Error ? e.message : "query_error";
     console.error("Market symbols query failed:", market, msg);

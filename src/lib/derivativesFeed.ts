@@ -1,4 +1,5 @@
 import { normalizeSymbol } from "./indicators.ts";
+import { getSharedRedisCache } from "./redisCache.ts";
 import { getCachedSymbolsSnapshot } from "./symbolsFeed.ts";
 
 export interface BulkFundingEntry {
@@ -72,6 +73,20 @@ export const BULK_FUNDING_FRESH_TTL_MS = 15_000;
 export const BULK_FUNDING_STALE_TTL_MS = 180_000;
 export const DERIVATIVES_SYMBOL_TTL_MS = 20_000;
 export const DERIVATIVES_LRU_MAX = 120;
+export const REDIS_BULK_FUNDING_KEY = "jc:deriv:bulk:v1";
+export const REDIS_BULK_FUNDING_TTL_SEC = 180;
+export const REDIS_SYMBOL_DERIVATIVES_TTL_SEC = 60;
+
+export type DerivativesCacheTier = "L1" | "L2-REDIS" | "ORIGIN" | "BYPASS";
+
+interface RedisBulkFundingPayload {
+  updatedAt: number;
+  entries: [string, BulkFundingEntry][];
+}
+
+function redisSymbolDerivativesKey(symbol: string): string {
+  return `jc:deriv:sym:v1:${symbol}`;
+}
 
 const DEFAULT_PREMIUM_INDEX_URL = "https://fapi.binance.com/fapi/v1/premiumIndex";
 const DEFAULT_FUNDING_INFO_URL = "https://fapi.binance.com/fapi/v1/fundingInfo";
@@ -510,10 +525,15 @@ export async function refreshBulkFunding(): Promise<ReadonlyMap<string, BulkFund
       const intervalMap = parseFundingInfoPayload(infoRaw);
       const parsed = parsePremiumIndexPayload(premiumRaw, intervalMap);
       if (parsed.size > 0) {
-        globalDerivStore.__jcBulkFundingSnapshot = {
-          updatedAt: Date.now(),
-          entries: parsed,
-        };
+        const snapshot: BulkFundingSnapshot = { updatedAt: Date.now(), entries: parsed };
+        globalDerivStore.__jcBulkFundingSnapshot = snapshot;
+        void getSharedRedisCache()
+          .setJson(
+            REDIS_BULK_FUNDING_KEY,
+            { updatedAt: snapshot.updatedAt, entries: Array.from(parsed.entries()) } satisfies RedisBulkFundingPayload,
+            REDIS_BULK_FUNDING_TTL_SEC,
+          )
+          .catch(() => {});
         return parsed;
       }
       return globalDerivStore.__jcBulkFundingSnapshot?.entries ?? new Map();
@@ -530,26 +550,49 @@ export async function refreshBulkFunding(): Promise<ReadonlyMap<string, BulkFund
   }
 }
 
-/** Get bulk funding snapshot with SWR semantics (15s fresh, 180s stale). */
+/** Hydrate the in-memory bulk funding snapshot from Redis (null on miss/expired/invalid or when L1 already has one). */
+async function hydrateBulkFundingFromRedis(now: number): Promise<BulkFundingSnapshot | null> {
+  const payload = await getSharedRedisCache().getJson<RedisBulkFundingPayload>(REDIS_BULK_FUNDING_KEY);
+  if (!payload || typeof payload.updatedAt !== "number" || !Array.isArray(payload.entries) || payload.entries.length === 0) {
+    return null;
+  }
+  if (now - payload.updatedAt >= BULK_FUNDING_STALE_TTL_MS) return null;
+  const snapshot: BulkFundingSnapshot = { updatedAt: payload.updatedAt, entries: new Map(payload.entries) };
+  globalDerivStore.__jcBulkFundingSnapshot ??= snapshot;
+  return globalDerivStore.__jcBulkFundingSnapshot;
+}
+
+/** Get bulk funding snapshot with SWR semantics (15s fresh, 180s stale) over L1 memory → L2 Redis → origin. */
 export async function getBulkFundingSnapshot(
   opts: { force?: boolean } = {},
-): Promise<{ snapshot: BulkFundingSnapshot; cacheStatus: "HIT" | "STALE" | "MISS" }> {
+): Promise<{ snapshot: BulkFundingSnapshot; cacheStatus: "HIT" | "STALE" | "MISS"; tier: DerivativesCacheTier }> {
   const cached = globalDerivStore.__jcBulkFundingSnapshot ?? null;
   const now = Date.now();
   if (!opts.force && cached) {
     const age = Math.max(0, now - cached.updatedAt);
     if (age < BULK_FUNDING_FRESH_TTL_MS) {
-      return { snapshot: cached, cacheStatus: "HIT" };
+      return { snapshot: cached, cacheStatus: "HIT", tier: "L1" };
     }
     if (age < BULK_FUNDING_STALE_TTL_MS) {
       void refreshBulkFunding().catch(() => {});
-      return { snapshot: cached, cacheStatus: "STALE" };
+      return { snapshot: cached, cacheStatus: "STALE", tier: "L1" };
+    }
+  }
+
+  if (!opts.force && !cached) {
+    const l2 = await hydrateBulkFundingFromRedis(now);
+    if (l2) {
+      const age = Math.max(0, now - l2.updatedAt);
+      if (age >= BULK_FUNDING_FRESH_TTL_MS) {
+        void refreshBulkFunding().catch(() => {});
+      }
+      return { snapshot: l2, cacheStatus: age < BULK_FUNDING_FRESH_TTL_MS ? "HIT" : "STALE", tier: "L2-REDIS" };
     }
   }
 
   const entries = await refreshBulkFunding();
   const next = globalDerivStore.__jcBulkFundingSnapshot ?? { updatedAt: now, entries };
-  return { snapshot: next, cacheStatus: "MISS" };
+  return { snapshot: next, cacheStatus: "MISS", tier: opts.force ? "BYPASS" : "ORIGIN" };
 }
 
 function writeSymbolLru(symbol: string, entry: CachedSymbolEntry): void {
@@ -574,10 +617,18 @@ export async function getSymbolDerivatives(
   rawSymbol: string,
   opts: { force?: boolean; priceChange1hPct?: number | null } = {},
 ): Promise<SymbolDerivatives> {
+  return (await getSymbolDerivativesWithTier(rawSymbol, opts)).data;
+}
+
+/** Same as `getSymbolDerivatives` but also reports which cache tier served the result (L1 → L2 Redis → origin). */
+export async function getSymbolDerivativesWithTier(
+  rawSymbol: string,
+  opts: { force?: boolean; priceChange1hPct?: number | null } = {},
+): Promise<{ data: SymbolDerivatives; tier: DerivativesCacheTier }> {
   const symbol = normalizeSymbol(rawSymbol);
   const now = Date.now();
   if (!symbol) {
-    return {
+    const empty: SymbolDerivatives = {
       symbol: rawSymbol.trim().toUpperCase(),
       funding: null,
       oiContracts: null,
@@ -592,19 +643,34 @@ export async function getSymbolDerivatives(
       topLongShortRatio: null,
       updatedAt: now,
     };
+    return { data: empty, tier: "ORIGIN" };
   }
 
   const lru = getSymbolLru();
   const cached = lru.get(symbol);
   if (!opts.force && cached && now - cached.updatedAt < DERIVATIVES_SYMBOL_TTL_MS) {
     writeSymbolLru(symbol, cached);
-    return cached.data;
+    return { data: cached.data, tier: "L1" };
   }
 
   const inflightMap = getSymbolInflight();
   const inflight = inflightMap.get(symbol);
   if (!opts.force && inflight) {
-    return inflight;
+    return { data: await inflight, tier: "L1" };
+  }
+
+  if (!opts.force) {
+    const redisEntry = await getSharedRedisCache().getJson<SymbolDerivatives>(redisSymbolDerivativesKey(symbol));
+    if (redisEntry && redisEntry.symbol === symbol && typeof redisEntry.updatedAt === "number") {
+      const redisAgeMs = Math.max(0, now - redisEntry.updatedAt);
+      if (redisAgeMs < REDIS_SYMBOL_DERIVATIVES_TTL_SEC * 1000) {
+        writeSymbolLru(symbol, { updatedAt: redisEntry.updatedAt, data: redisEntry });
+        if (redisAgeMs >= DERIVATIVES_SYMBOL_TTL_MS && !inflightMap.has(symbol)) {
+          void getSymbolDerivativesWithTier(symbol, { ...opts, force: true }).catch(() => {});
+        }
+        return { data: redisEntry, tier: "L2-REDIS" };
+      }
+    }
   }
 
   const job = (async (): Promise<SymbolDerivatives> => {
@@ -659,12 +725,15 @@ export async function getSymbolDerivatives(
     };
 
     writeSymbolLru(symbol, { updatedAt: result.updatedAt, data: result });
+    void getSharedRedisCache()
+      .setJson(redisSymbolDerivativesKey(symbol), result, REDIS_SYMBOL_DERIVATIVES_TTL_SEC)
+      .catch(() => {});
     return result;
   })();
 
   inflightMap.set(symbol, job);
   try {
-    return await job;
+    return { data: await job, tier: opts.force ? "BYPASS" : "ORIGIN" };
   } finally {
     inflightMap.delete(symbol);
   }

@@ -5,6 +5,7 @@ import {
   type ForecastHorizon,
   type ForecastResult,
 } from "./forecast.ts";
+import { getSharedRedisCache } from "./redisCache.ts";
 import { LRC_LENGTH_OPTIONS, resolveLrcLength, type Candle, type KlineInterval, type LrcLengthSetting } from "./indicators.ts";
 
 interface ForecastEntry {
@@ -16,6 +17,11 @@ interface BacktestEntry {
   key: string;
   metrics: BacktestMetrics | null;
 }
+
+export type ForecastCacheTier = "L1" | "L2-REDIS" | "ORIGIN";
+
+const REDIS_FORECAST_TTL_SEC = 120;
+const REDIS_BACKTEST_TTL_SEC = 900;
 
 /** Parse forecast horizon query string safely, defaulting to 24 bars. */
 export function parseForecastHorizon(raw: string | null | undefined): ForecastHorizon {
@@ -90,6 +96,71 @@ export class ForecastLruCache {
     }
     this.setForecast({ key: fKey, forecast });
     return { forecast, cache: "COMPUTED" };
+  }
+
+  /**
+   * L1 → L2 (Redis) → compute. Redis shares forecasts (120s) and closed-bar backtests (900s) across workers/restarts.
+   * The sync `getOrCompute` stays untouched for callers/tests that must never await I/O.
+   */
+  async getOrComputeWithRedis(
+    symbol: string,
+    interval: KlineInterval,
+    candles: readonly Candle[],
+    horizon: ForecastHorizon,
+    lrcLength: number,
+  ): Promise<{ forecast: ForecastResult | null; cache: "HIT" | "COMPUTED"; tier: ForecastCacheTier }> {
+    if (candles.length < 30) {
+      return { forecast: null, cache: "COMPUTED", tier: "ORIGIN" };
+    }
+    const last = candles[candles.length - 1];
+    const closed = candles.length >= 2 ? candles[candles.length - 2] : last;
+    const fKey = `${symbol}|${interval}|${horizon}|${lrcLength}|${last.time}|${last.close}|${candles.length}`;
+    const bKey = `${symbol}|${interval}|${horizon}|${lrcLength}|${closed.time}`;
+
+    const exact = this.forecastMap.get(fKey);
+    if (exact) {
+      this.touchForecast(exact);
+      this.hits += 1;
+      return { forecast: exact.forecast, cache: "HIT", tier: "L1" };
+    }
+
+    const redis = getSharedRedisCache();
+    const redisForecast = await redis.getJson<ForecastResult>(`jc:fc:v1:${fKey}`);
+    if (redisForecast) {
+      this.setForecast({ key: fKey, forecast: redisForecast });
+      this.hits += 1;
+      return { forecast: redisForecast, cache: "HIT", tier: "L2-REDIS" };
+    }
+
+    this.misses += 1;
+    let btEntry = this.backtestMap.get(bKey);
+    if (btEntry) {
+      this.touchBacktest(btEntry);
+    } else {
+      const redisBacktest = await redis.getJson<BacktestMetrics>(`jc:bt:v1:${bKey}`);
+      if (redisBacktest) {
+        btEntry = { key: bKey, metrics: redisBacktest };
+        this.setBacktest(btEntry);
+      }
+    }
+
+    const forecast = buildForecastResult(candles, interval, horizon, {
+      includeBacktest: !btEntry,
+      cachedBacktest: btEntry ? btEntry.metrics : null,
+      lrcLength,
+    });
+
+    if (forecast && !btEntry) {
+      this.setBacktest({ key: bKey, metrics: forecast.backtest });
+      if (forecast.backtest) {
+        void redis.setJson(`jc:bt:v1:${bKey}`, forecast.backtest, REDIS_BACKTEST_TTL_SEC).catch(() => {});
+      }
+    }
+    this.setForecast({ key: fKey, forecast });
+    if (forecast) {
+      void redis.setJson(`jc:fc:v1:${fKey}`, forecast, REDIS_FORECAST_TTL_SEC).catch(() => {});
+    }
+    return { forecast, cache: "COMPUTED", tier: "ORIGIN" };
   }
 
   getStats() {

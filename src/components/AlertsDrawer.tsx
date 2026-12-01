@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useI18n } from "@/components/LanguageProvider";
+import type { I18nKey } from "@/lib/i18n";
+import { usePopoverClamp } from "@/components/usePopoverClamp";
 import { coinFromSymbol, formatChartPrice } from "@/lib/indicators";
-import { formatRelativeTimeTh } from "@/lib/workspaceState";
 
 export type AlertCondition = "above" | "below";
 
@@ -38,6 +40,19 @@ export interface AlertsDrawerProps {
 
 const PCT_PRESETS = [-0.03, -0.01, 0.01, 0.03] as const;
 
+/** Relative "x minutes ago" text in the active UI locale (replaces the Thai-only helper). */
+function formatRelativeTime(ts: number, intlLocale: string, now = Date.now()): string {
+  if (!Number.isFinite(ts) || ts <= 0) return "";
+  const rtf = new Intl.RelativeTimeFormat(intlLocale, { numeric: "auto" });
+  const diffSec = Math.max(0, Math.floor((now - ts) / 1000));
+  if (diffSec < 60) return rtf.format(0, "second");
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return rtf.format(-diffMin, "minute");
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return rtf.format(-diffHr, "hour");
+  return rtf.format(-Math.floor(diffHr / 24), "day");
+}
+
 /**
  * Controlled glassmorphic price alert drawer with quick Fibo/percentage target presets.
  */
@@ -53,6 +68,9 @@ export function AlertsDrawer({
   onTestChime,
   onClose,
 }: AlertsDrawerProps) {
+  const { t, intlLocale } = useI18n();
+  const popRef = useRef<HTMLDivElement>(null);
+  usePopoverClamp(popRef, intlLocale);
   const coin = coinFromSymbol(currentSymbol);
   const hasCurPrice = typeof currentPrice === "number" && Number.isFinite(currentPrice) && currentPrice > 0;
   const hasFibo = typeof fibo618Price === "number" && Number.isFinite(fibo618Price) && fibo618Price > 0;
@@ -60,12 +78,12 @@ export function AlertsDrawer({
   const [priceText, setPriceText] = useState(() => (hasCurPrice ? String(currentPrice) : ""));
   const [condition, setCondition] = useState<AlertCondition>("above");
   const [note, setNote] = useState("");
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorKey, setErrorKey] = useState<I18nKey | null>(null);
 
   useEffect(() => {
     setPriceText(hasCurPrice ? String(currentPrice) : "");
     setNote("");
-    setErrorMsg(null);
+    setErrorKey(null);
   }, [currentSymbol]);
 
   const applyPresetPrice = (px: number, presetNote?: string) => {
@@ -76,14 +94,14 @@ export function AlertsDrawer({
       setCondition(rounded >= currentPrice ? "above" : "below");
     }
     if (presetNote !== undefined) setNote(presetNote);
-    setErrorMsg(null);
+    setErrorKey(null);
   };
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     const parsed = Number(priceText.trim().replace(/,/g, ""));
     if (!Number.isFinite(parsed) || parsed <= 0) {
-      setErrorMsg("กรุณากรอกราคาเป้าหมายที่มากกว่า 0");
+      setErrorKey("al.errPositive");
       return;
     }
     onAdd({
@@ -93,30 +111,30 @@ export function AlertsDrawer({
       note: note.trim().slice(0, 60),
     });
     setNote("");
-    setErrorMsg(null);
+    setErrorKey(null);
   };
 
   const activeAlerts = alerts.filter((a) => a.triggeredAt === null);
   const triggeredAlerts = alerts.filter((a) => a.triggeredAt !== null);
 
   return (
-    <div className="jc-popover jc-alerts-drawer" role="dialog" aria-label="แจ้งเตือนราคา">
+    <div ref={popRef} className="jc-popover jc-alerts-drawer" role="dialog" aria-label={t("al.aria")}>
       <div className="jc-alerts-head">
-        <span className="jc-alerts-title">แจ้งเตือนราคา ({coin})</span>
+        <span className="jc-alerts-title">{t("al.title", { coin })}</span>
         <div className="jc-alerts-head-actions">
           <button
             type="button"
             className="btn btn-xs"
             onClick={onTestChime}
-            title="ทดสอบเสียงแจ้งเตือน"
+            title={t("al.testSoundTitle")}
           >
-            ทดสอบเสียง
+            {t("al.testSound")}
           </button>
           <button
             type="button"
             className="btn btn-xs"
             onClick={onClose}
-            aria-label="ปิดหน้าต่างแจ้งเตือนราคา"
+            aria-label={t("al.closeAria")}
           >
             ✕
           </button>
@@ -131,22 +149,22 @@ export function AlertsDrawer({
             step="any"
             min="0"
             className="jc-input jc-alerts-px-input num"
-            placeholder="ราคาเป้าหมาย"
-            aria-label="ราคาเป้าหมาย"
+            placeholder={t("al.targetPlaceholder")}
+            aria-label={t("al.targetPlaceholder")}
             value={priceText}
             onChange={(e) => {
               setPriceText(e.target.value);
-              setErrorMsg(null);
+              setErrorKey(null);
             }}
           />
-          <div className="jc-lrc-seg jc-alerts-cond-seg" role="group" aria-label="เงื่อนไขการแจ้งเตือน">
+          <div className="jc-lrc-seg jc-alerts-cond-seg" role="group" aria-label={t("al.condGroup")}>
             <button
               type="button"
               className={`jc-lrc-btn${condition === "above" ? " is-on" : ""}`}
               aria-pressed={condition === "above"}
               onClick={() => setCondition("above")}
             >
-              ▲ ตัดขึ้น
+              ▲ {t("al.crossUp")}
             </button>
             <button
               type="button"
@@ -154,14 +172,14 @@ export function AlertsDrawer({
               aria-pressed={condition === "below"}
               onClick={() => setCondition("below")}
             >
-              ▼ ตัดลง
+              ▼ {t("al.crossDown")}
             </button>
           </div>
         </div>
 
         {(hasCurPrice || hasFibo) && (
-          <div className="jc-lrc-seg jc-alerts-preset-seg" role="group" aria-label="ราคาเป้าหมายด่วน">
-            <span className="jc-lrc-lbl">ด่วน</span>
+          <div className="jc-lrc-seg jc-alerts-preset-seg" role="group" aria-label={t("al.presetGroup")}>
+            <span className="jc-lrc-lbl">{t("al.quick")}</span>
             {hasCurPrice &&
               PCT_PRESETS.map((pct) => (
                 <button
@@ -177,8 +195,8 @@ export function AlertsDrawer({
               <button
                 type="button"
                 className="jc-lrc-btn is-reset"
-                onClick={() => applyPresetPrice(fibo618Price, "แนวรับ Fibo 0.618")}
-                title={`ตั้งเป้าหมายที่แนว Fibo 0.618 (${formatChartPrice(fibo618Price, precision)})`}
+                onClick={() => applyPresetPrice(fibo618Price, t("al.fiboSupport"))}
+                title={t("al.fiboTitle", { price: formatChartPrice(fibo618Price, precision) })}
               >
                 Fibo 0.618
               </button>
@@ -191,38 +209,38 @@ export function AlertsDrawer({
             type="text"
             maxLength={60}
             className="jc-input jc-alerts-note-input"
-            placeholder="หมายเหตุสั้นๆ (ถ้ามี)"
-            aria-label="หมายเหตุการแจ้งเตือน"
+            placeholder={t("al.notePlaceholder")}
+            aria-label={t("al.noteAria")}
             value={note}
             onChange={(e) => setNote(e.target.value)}
           />
           <button type="submit" className="btn btn-xs jc-alerts-add-btn">
-            + เพิ่ม
+            + {t("al.add")}
           </button>
         </div>
 
-        {errorMsg && (
+        {errorKey && (
           <div className="jc-alerts-err" role="alert">
-            {errorMsg}
+            {t(errorKey)}
           </div>
         )}
       </form>
 
       <div className="jc-alerts-list-wrap">
         <div className="jc-alerts-subhead">
-          <span>รายการที่รอ ({activeAlerts.length})</span>
+          <span>{t("al.pending", { n: activeAlerts.length })}</span>
           <button
             type="button"
             className="btn btn-xs"
             disabled={triggeredAlerts.length === 0}
             onClick={onClearTriggered}
           >
-            ล้างที่แจ้งแล้ว ({triggeredAlerts.length})
+            {t("al.clearTriggered", { n: triggeredAlerts.length })}
           </button>
         </div>
 
         {alerts.length === 0 ? (
-          <div className="jc-alerts-empty">ยังไม่มีรายการแจ้งเตือนราคา</div>
+          <div className="jc-alerts-empty">{t("al.empty")}</div>
         ) : (
           <div className="jc-alerts-list">
             {activeAlerts.map((item) => (
@@ -239,7 +257,7 @@ export function AlertsDrawer({
                   type="button"
                   className="btn btn-xs jc-alert-del"
                   onClick={() => onDelete(item.id)}
-                  aria-label={`ลบแจ้งเตือน ${item.symbol}`}
+                  aria-label={t("al.deleteAria", { symbol: item.symbol })}
                 >
                   ✕
                 </button>
@@ -255,7 +273,7 @@ export function AlertsDrawer({
                   </span>
                   <span className="jc-alert-px num">{formatChartPrice(item.targetPrice, precision)}</span>
                   {item.triggeredAt !== null && (
-                    <span className="jc-alert-time">แจ้งแล้ว · {formatRelativeTimeTh(item.triggeredAt)}</span>
+                    <span className="jc-alert-time">{t("al.triggered", { time: formatRelativeTime(item.triggeredAt, intlLocale) })}</span>
                   )}
                 </div>
                 {item.note && <span className="jc-alert-note">{item.note}</span>}
@@ -263,7 +281,7 @@ export function AlertsDrawer({
                   type="button"
                   className="btn btn-xs jc-alert-del"
                   onClick={() => onDelete(item.id)}
-                  aria-label={`ลบแจ้งเตือน ${item.symbol}`}
+                  aria-label={t("al.deleteAria", { symbol: item.symbol })}
                 >
                   ✕
                 </button>

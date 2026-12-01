@@ -1,10 +1,13 @@
 "use client";
 
+import { useI18n } from "@/components/LanguageProvider";
+
 export const THEME_KEY = "jc_theme";
 const THEME_COLOR = { dark: "#050d1c", light: "#0047ab" } as const;
 
 /** Dark / light switch. Synced with layout.tsx boot script via [data-theme]. */
 export function ThemeToggle() {
+  const { t } = useI18n();
   function toggle() {
     const root = document.documentElement;
     const next = root.dataset.theme === "light" ? "dark" : "light";
@@ -25,8 +28,8 @@ export function ThemeToggle() {
       className="btn btn-sm theme-toggle"
       type="button"
       onClick={toggle}
-      title="สลับโหมด มืด / สว่าง"
-      aria-label="สลับโหมด มืด / สว่าง"
+      title={t("theme.toggle")}
+      aria-label={t("theme.toggle")}
     >
       <span className="tt-track" aria-hidden="true">
         <span className="tt-knob">
@@ -34,8 +37,8 @@ export function ThemeToggle() {
           <span className="tt-ico tt-sun">☀️</span>
         </span>
       </span>
-      <span className="tt-lbl tt-dark">มืด</span>
-      <span className="tt-lbl tt-light">สว่าง</span>
+      <span className="tt-lbl tt-dark">{t("theme.dark")}</span>
+      <span className="tt-lbl tt-light">{t("theme.light")}</span>
     </button>
   );
 }

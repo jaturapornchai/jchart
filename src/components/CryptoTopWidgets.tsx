@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useI18n } from "@/components/LanguageProvider";
+import type { I18nKey } from "@/lib/i18n";
 import { INTERVAL_SECONDS, formatVolume, type KlineInterval } from "@/lib/indicators";
 
 export type MarketRegimeCode = "bull_strong" | "bull" | "caution" | "bear";
@@ -95,6 +97,7 @@ function signClass(val: number | null | undefined): string {
  * 16x16 SVG ring + live 1-second candle close countdown aligned on toolbar baseline.
  */
 export function CandleCloseCountdown({ interval }: { interval: KlineInterval }) {
+  const { t } = useI18n();
   const { mounted, nowMs } = useSecondTick(true);
   const periodSec = INTERVAL_SECONDS[interval];
   const periodMs = periodSec * 1000;
@@ -114,8 +117,8 @@ export function CandleCloseCountdown({ interval }: { interval: KlineInterval }) 
   return (
     <span
       className={`ind-pill jc-cd-chip${soon ? " is-soon" : ""}`}
-      title={`นับถอยหลังปิดแท่งเทียนรอบปัจจุบัน (${interval})`}
-      aria-label={`ปิดแท่งใน ${timeText}`}
+      title={t("cd.title", { tf: interval })}
+      aria-label={t("cd.aria", { time: timeText })}
     >
       <span className={`jc-cd-ring${reset ? " is-reset" : ""}${soon ? " is-soon" : ""}`} aria-hidden="true">
         <svg viewBox="0 0 16 16" width="16" height="16" focusable="false">
@@ -130,7 +133,7 @@ export function CandleCloseCountdown({ interval }: { interval: KlineInterval }) 
           />
         </svg>
       </span>
-      <span className="jc-cd-label">ปิดแท่ง</span>
+      <span className="jc-cd-label">{t("cd.label")}</span>
       <span className="jc-cd-time num">{timeText}</span>
     </span>
   );
@@ -148,6 +151,7 @@ export function FundingCountdownChip({
   nextFundingTimeMs?: number | null;
   dailyFundingPct?: number | null;
 }) {
+  const { t } = useI18n();
   const hasTarget = typeof nextFundingTimeMs === "number" && Number.isFinite(nextFundingTimeMs) && nextFundingTimeMs > 0;
   const { mounted, nowMs } = useSecondTick(hasTarget);
 
@@ -173,20 +177,20 @@ export function FundingCountdownChip({
 
   const dailyHint =
     typeof dailyFundingPct === "number" && Number.isFinite(dailyFundingPct)
-      ? ` · คิดเป็น ${dailyFundingPct >= 0 ? "+" : ""}${dailyFundingPct.toFixed(3)}%/วัน`
+      ? t("fund.daily", { pct: `${dailyFundingPct >= 0 ? "+" : ""}${dailyFundingPct.toFixed(3)}` })
       : "";
   const directionHint = validRate
     ? fundingRatePct < 0
-      ? " (ติดลบ: ฝั่ง Short จ่ายให้ Long)"
+      ? t("fund.negative")
       : fundingRatePct >= 0.03
-        ? " (สูงผิดปกติ: ฝั่ง Long แออัด)"
-        : " (ปกติ: ฝั่ง Long จ่ายให้ Short)"
+        ? t("fund.high")
+        : t("fund.normal")
     : "";
 
   return (
     <span
       className={`ind-pill jc-fund-chip${toneClass}`}
-      title={`อัตรา Funding สัญญาถาวร${dailyHint}${directionHint}`}
+      title={t("fund.title", { daily: dailyHint, direction: directionHint })}
     >
       <span className="jc-fund-lbl">Funding</span>
       <span className="jc-fund-rate num">{rateText}</span>
@@ -200,52 +204,46 @@ export function FundingCountdownChip({
   );
 }
 
-const REGIME_FALLBACK_TH: Record<MarketRegimeCode, string> = {
-  bull_strong: "ขาขึ้นแกร่ง",
-  bull: "ขาขึ้น",
-  caution: "ระมัดระวัง",
-  bear: "ขาลง",
-};
-
 /**
  * Compact pill chip summarizing BTC structure and overall market breadth.
  */
 export function MarketRegimeStrip({ regime }: { regime: MarketRegimeData | null | undefined }) {
+  const { t } = useI18n();
   if (!regime) {
     return (
-      <span className="ind-pill jc-regime-chip is-loading" title="กำลังประเมินสภาวะตลาดรวมจากโครงสร้าง BTC และความกว้างตลาด">
+      <span className="ind-pill jc-regime-chip is-loading" title={t("regime.loadingTitle")}>
         <span className="jc-regime-dot" aria-hidden="true" />
-        <span className="jc-regime-label">ตลาด: กำลังประเมิน…</span>
+        <span className="jc-regime-label">{t("regime.loading")}</span>
       </span>
     );
   }
 
-  const label = regime.labelTh || REGIME_FALLBACK_TH[regime.regimeCode] || "ทรงตัว";
+  const label = t(isRegimeCode(regime.regimeCode) ? `regime.${regime.regimeCode}` : "regime.neutral");
   const breadth = Number.isFinite(regime.breadthPct) ? Math.round(regime.breadthPct) : 0;
-  const parts: string[] = [`สภาวะตลาดรวม: ${label}`];
+  const parts: string[] = [t("regime.title", { label })];
   if (typeof regime.btcUp1h === "boolean") {
-    parts.push(`BTC 1H: ${regime.btcUp1h ? "บวก" : "ลบ"}`);
+    parts.push(t("regime.btc1h", { dir: t(regime.btcUp1h ? "regime.positive" : "regime.negative") }));
   }
   if (typeof regime.btcAboveSma20 === "boolean") {
-    parts.push(regime.btcAboveSma20 ? "ยืนเหนือ SMA20" : "ต่ำกว่า SMA20");
+    parts.push(t(regime.btcAboveSma20 ? "regime.aboveSma20" : "regime.belowSma20"));
   }
   if (typeof regime.btcUnderSma200 === "boolean" && regime.btcUnderSma200) {
-    parts.push("ใต้เส้น SMA200");
+    parts.push(t("regime.underSma200"));
   }
   if (typeof regime.upCount === "number" && typeof regime.totalCount === "number" && regime.totalCount > 0) {
-    parts.push(`เหรียญบวก ${regime.upCount}/${regime.totalCount} (${breadth}%)`);
+    parts.push(t("regime.breadthCoins", { up: regime.upCount, total: regime.totalCount, pct: breadth }));
   } else {
-    parts.push(`ตลาดบวก ${breadth}%`);
+    parts.push(t("regime.breadth", { pct: breadth }));
   }
   if (typeof regime.allowLong === "boolean" || typeof regime.allowShort === "boolean") {
     const bias =
       regime.allowLong && regime.allowShort
-        ? "เปิดรับทั้ง Long/Short ตามสัญญาณ"
+        ? t("regime.allowBoth")
         : regime.allowLong
-          ? "เน้นฝั่ง Long"
+          ? t("regime.favorLong")
           : regime.allowShort
-            ? "เน้นฝั่ง Short / ระวัง Long"
-            : "ชะลอเปิดสถานะ";
+            ? t("regime.favorShort")
+            : t("regime.hold");
     parts.push(bias);
   }
 
@@ -254,9 +252,20 @@ export function MarketRegimeStrip({ regime }: { regime: MarketRegimeData | null 
       <span className="jc-regime-dot" aria-hidden="true" />
       <span className="jc-regime-label">{label}</span>
       <span className="jc-regime-sep" aria-hidden="true">·</span>
-      <span className="jc-regime-breadth num">ตลาดบวก {breadth}%</span>
+      <span className="jc-regime-breadth num">{t("regime.breadth", { pct: breadth })}</span>
     </span>
   );
+}
+
+const REGIME_CODES: ReadonlySet<string> = new Set(["bull_strong", "bull", "caution", "bear", "neutral"]);
+const OI_SIGNAL_CODES: ReadonlySet<string> = new Set(["neutral", "long_buildup", "short_buildup", "short_squeeze", "long_unwind"]);
+
+function isRegimeCode(code: string): code is "bull_strong" | "bull" | "caution" | "bear" | "neutral" {
+  return REGIME_CODES.has(code);
+}
+
+function isOiSignalCode(code: string | null | undefined): code is "neutral" | "long_buildup" | "short_buildup" | "short_squeeze" | "long_unwind" {
+  return typeof code === "string" && OI_SIGNAL_CODES.has(code);
 }
 
 function oiSignalTone(signal: string | null | undefined, signalTh: string | null | undefined): string {
@@ -277,10 +286,11 @@ export function DerivativesStrip({
   loading?: boolean;
   data: SymbolDerivativesData | null | undefined;
 }) {
+  const { t } = useI18n();
   if (loading && !data) {
     return (
       <div className="jc-deriv-strip is-loading" role="status" aria-live="polite">
-        <span className="jc-deriv-loading">กำลังโหลดอนุพันธ์…</span>
+        <span className="jc-deriv-loading">{t("deriv.loading")}</span>
       </div>
     );
   }
@@ -305,7 +315,7 @@ export function DerivativesStrip({
     Number.isFinite(data.globalLongPct) &&
     Number.isFinite(data.globalShortPct)
       ? `Long ${data.globalLongPct.toFixed(1)}% / Short ${data.globalShortPct.toFixed(1)}%`
-      : "สัดส่วนบัญชีฝั่ง Long ต่อ Short";
+      : t("deriv.lsAccountTitle");
 
   const topLs =
     data?.topLongShortRatio !== null && data?.topLongShortRatio !== undefined && Number.isFinite(data.topLongShortRatio)
@@ -313,36 +323,36 @@ export function DerivativesStrip({
       : "-";
 
   const basisPct = data?.funding?.basisPct;
-  const signalText = data?.oiSignalTh?.trim() || null;
+  const signalText = isOiSignalCode(data?.oiSignal) ? t(`oi.${data.oiSignal}` as I18nKey) : data?.oiSignalTh?.trim() || null;
 
   return (
-    <div className="jc-deriv-strip" aria-label="ข้อมูลอนุพันธ์และสัญญาคงค้าง">
-      <div className="jc-deriv-item" title="มูลค่าสัญญาคงค้างรวม (Open Interest)">
+    <div className="jc-deriv-strip" aria-label={t("deriv.aria")}>
+      <div className="jc-deriv-item" title={t("deriv.oiTitle")}>
         <span className="jc-deriv-k">OI</span>
         <span className="jc-deriv-v num">{oiText}</span>
       </div>
-      <div className="jc-deriv-item" title="การเปลี่ยนแปลงสัญญาคงค้างใน 1 ชั่วโมงล่าสุด">
+      <div className="jc-deriv-item" title={t("deriv.oi1hTitle")}>
         <span className="jc-deriv-k">OI 1H</span>
         <span className={`jc-deriv-v num ${signClass(data?.oiChange1hPct)}`}>{fmtSignedPct(data?.oiChange1hPct)}</span>
       </div>
-      <div className="jc-deriv-item" title="การเปลี่ยนแปลงสัญญาคงค้างใน 24 ชั่วโมงล่าสุด">
+      <div className="jc-deriv-item" title={t("deriv.oi24hTitle")}>
         <span className="jc-deriv-k">OI 24H</span>
         <span className={`jc-deriv-v num ${signClass(data?.oiChange24hPct)}`}>{fmtSignedPct(data?.oiChange24hPct)}</span>
       </div>
       <div className="jc-deriv-item" title={lsSplitTitle}>
-        <span className="jc-deriv-k">L/S บัญชี</span>
+        <span className="jc-deriv-k">{t("deriv.lsAccount")}</span>
         <span className="jc-deriv-v num">{lsRatio}</span>
       </div>
-      <div className="jc-deriv-item" title="สัดส่วน Long/Short ของผู้ถือสถานะรายใหญ่">
+      <div className="jc-deriv-item" title={t("deriv.lsTopTitle")}>
         <span className="jc-deriv-k">Top L/S</span>
         <span className="jc-deriv-v num">{topLs}</span>
       </div>
-      <div className="jc-deriv-item" title="ส่วนต่างราคา Mark เทียบราคาดัชนี (Basis %)">
+      <div className="jc-deriv-item" title={t("deriv.basisTitle")}>
         <span className="jc-deriv-k">Basis %</span>
         <span className={`jc-deriv-v num ${signClass(basisPct)}`}>{fmtSignedPct(basisPct, 3)}</span>
       </div>
       {signalText && (
-        <span className={`jc-deriv-signal ${oiSignalTone(data?.oiSignal, signalText)}`} title="สัญญาณพฤติกรรมเงินทุนและ OI">
+        <span className={`jc-deriv-signal ${oiSignalTone(data?.oiSignal, signalText)}`} title={t("deriv.signalTitle")}>
           {signalText}
         </span>
       )}
