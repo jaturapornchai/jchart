@@ -13,6 +13,7 @@ import {
   type CvdCandle,
   type VolumeProfileResult,
 } from "./cryptoIndicators.ts";
+import { readDocumentFontScale } from "./fontScale.ts";
 import { formatChartPrice } from "./indicators.ts";
 
 export interface VpvrState {
@@ -24,8 +25,6 @@ export interface VpvrState {
 
 type AttachedParam = SeriesAttachedParameter<Time, SeriesType>;
 type RenderTarget = Parameters<IPrimitivePaneRenderer["draw"]>[0];
-
-const FONT_MONO = '600 10.5px "JetBrains Mono", Consolas, "SFMono-Regular", Menlo, monospace';
 
 interface VpvrColors {
   vaBg: string;
@@ -109,6 +108,10 @@ interface ProfileCacheEntry {
   to: number;
   len: number;
   lastClose: number;
+  lastVolume: number;
+  lastHigh: number;
+  lastLow: number;
+  lastTakerBuyVolume: number | undefined;
   firstTime: number;
   lastTime: number;
   result: VolumeProfileResult;
@@ -170,16 +173,26 @@ export class VpvrPrimitive implements ISeriesPrimitive<Time> {
     return this.views;
   }
 
+  redraw(): void {
+    this.requestUpdate?.();
+  }
+
   setState(next: VpvrState): void {
     const prev = this.state;
+    const prevFirst = prev.candles[0];
+    const nextFirst = next.candles[0];
     const prevLast = prev.candles[prev.candles.length - 1];
     const nextLast = next.candles[next.candles.length - 1];
     const sameCandles =
       prev.candles === next.candles
       || (prev.candles.length === next.candles.length
+        && prevFirst?.time === nextFirst?.time
         && prevLast?.time === nextLast?.time
         && prevLast?.close === nextLast?.close
-        && prevLast?.volume === nextLast?.volume);
+        && prevLast?.high === nextLast?.high
+        && prevLast?.low === nextLast?.low
+        && prevLast?.volume === nextLast?.volume
+        && prevLast?.takerBuyVolume === nextLast?.takerBuyVolume);
 
     if (
       prev.theme === next.theme
@@ -220,6 +233,10 @@ export class VpvrPrimitive implements ISeriesPrimitive<Time> {
     const lastCandle = candles[len - 1];
     const lastTime = lastCandle?.time ?? 0;
     const lastClose = lastCandle?.close ?? 0;
+    const lastVolume = lastCandle?.volume ?? 0;
+    const lastHigh = lastCandle?.high ?? 0;
+    const lastLow = lastCandle?.low ?? 0;
+    const lastTakerBuyVolume = lastCandle?.takerBuyVolume;
 
     if (
       this.cache
@@ -227,6 +244,10 @@ export class VpvrPrimitive implements ISeriesPrimitive<Time> {
       && this.cache.to === to
       && this.cache.len === len
       && this.cache.lastClose === lastClose
+      && this.cache.lastVolume === lastVolume
+      && this.cache.lastHigh === lastHigh
+      && this.cache.lastLow === lastLow
+      && this.cache.lastTakerBuyVolume === lastTakerBuyVolume
       && this.cache.firstTime === firstTime
       && this.cache.lastTime === lastTime
     ) {
@@ -240,6 +261,10 @@ export class VpvrPrimitive implements ISeriesPrimitive<Time> {
       to,
       len,
       lastClose,
+      lastVolume,
+      lastHigh,
+      lastLow,
+      lastTakerBuyVolume,
       firstTime,
       lastTime,
       result,
@@ -341,9 +366,11 @@ export class VpvrPrimitive implements ISeriesPrimitive<Time> {
       ctx.restore();
 
       const label = `POC ${formatChartPrice(profile.pocPrice, this.state.precision)}`;
-      ctx.font = FONT_MONO;
-      const padX = 7;
-      const pillH = 17;
+      const fontScale = readDocumentFontScale();
+      const fontPx = Math.round(10.5 * fontScale * 10) / 10;
+      ctx.font = `600 ${fontPx}px "JetBrains Mono", Consolas, "SFMono-Regular", Menlo, monospace`;
+      const padX = Math.round(7 * fontScale);
+      const pillH = Math.round(17 * fontScale);
       const pillW = Math.ceil(ctx.measureText(label).width) + padX * 2;
       const pillX = Math.max(4, width - pillW - 6);
       const pillY = Math.max(4, Math.min(yPoc - pillH / 2, height - pillH - 4));

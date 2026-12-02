@@ -7,9 +7,10 @@ import {
   type SymbolBaseMetrics,
 } from "./clickhouse.ts";
 import {
+  BULK_FUNDING_FRESH_TTL_MS,
+  getBulkFundingSnapshot,
   getCachedBulkFunding,
   getCachedBulkFundingSnapshot,
-  refreshBulkFunding,
 } from "./derivativesFeed.ts";
 import { normalizeMarketType, type MarketType } from "./indicators.ts";
 import { getSharedRedisCache } from "./redisCache.ts";
@@ -124,11 +125,16 @@ function buildCombinedSnapshot(
     return next;
   }
 
+  const bulkFundingSnap = getCachedBulkFundingSnapshot();
   const bulkFunding = getCachedBulkFunding();
-  if (bulkFunding === null) {
-    void refreshBulkFunding().catch(() => {});
+  if (
+    bulkFunding === null
+    || !bulkFundingSnap
+    || Date.now() - bulkFundingSnap.updatedAt >= BULK_FUNDING_FRESH_TTL_MS
+  ) {
+    void getBulkFundingSnapshot().catch(() => {});
   }
-  const fundingUpdatedAt = bulkFunding ? (getCachedBulkFundingSnapshot()?.updatedAt ?? 1) : 0;
+  const fundingUpdatedAt = bulkFunding ? (bulkFundingSnap?.updatedAt ?? 1) : 0;
 
   const overlayKey = `${market}|${base.updatedAt}|${live24h?.updatedAt ?? 0}|${livePx?.updatedAt ?? 0}|${fundingUpdatedAt}`;
   if (slot.snapshot && slot.overlayKey === overlayKey) {
@@ -175,6 +181,9 @@ async function refreshClickHouseBase(market: MarketType): Promise<SymbolsBaseCac
     const cfg = getClickHouseConfig();
     const rows = await queryClickHouseTsv(buildSymbols24hSql(cfg.database, market), {}, 15_000);
     const parsed = parseClickHouseSymbolBases(rows);
+    if (parsed.length === 0 && slot.base && slot.base.rows.length > 0) {
+      return slot.base;
+    }
     const next: SymbolsBaseCache = { updatedAt: Date.now(), rows: parsed };
     slot.base = next;
     void getSharedRedisCache()
@@ -262,10 +271,9 @@ export async function refreshSymbols(forceBase = false, market: MarketType = "um
       return buildCombinedSnapshot(safeMarket, nextBase, null, null);
     }
 
-    const fundingPromise =
-      forceBase || getCachedBulkFunding() === null
-        ? refreshBulkFunding().catch(() => null)
-        : Promise.resolve(getCachedBulkFunding());
+    const fundingPromise = getBulkFundingSnapshot({ force: forceBase })
+      .then((res) => res.snapshot.entries)
+      .catch(() => null);
 
     const [baseRes, live24hRes, livePxRes] = await Promise.allSettled([
       baseNeedsRefresh ? refreshClickHouseBase(safeMarket) : Promise.resolve(base),

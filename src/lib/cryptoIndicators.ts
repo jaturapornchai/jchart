@@ -21,6 +21,7 @@ export interface CvdOptions {
   pivotRight?: number;
   minBars?: number;
   maxBars?: number;
+  minCvdDiff?: number;
 }
 
 export interface CvdResult {
@@ -70,6 +71,7 @@ export interface RiskPlanMetrics {
   estRiskUsd: number;
   estRewardUsd: number;
   roiTargetPct: number;
+  liqBeforeSl?: boolean;
   /** Language-neutral code so the UI can localize the warning (reasonTh kept for Thai/legacy). */
   reasonCode?: RiskPlanReasonCode;
   reasonTh?: string;
@@ -98,8 +100,11 @@ function toScaledDecimal(value: number): bigint {
     scaled = BigInt(digits) * 10n ** BigInt(shift);
   } else {
     const cut = -shift;
-    if (cut >= digits.length) {
+    if (cut > digits.length) {
       scaled = 0n;
+    } else if (cut === digits.length) {
+      const lead = Number(digits[0] ?? "0");
+      scaled = lead >= 5 ? 1n : 0n;
     } else {
       const head = digits.slice(0, digits.length - cut);
       const nextDigit = Number(digits[digits.length - cut] ?? "0");
@@ -122,13 +127,33 @@ function clamp(v: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, v));
 }
 
-function resolveBuySellVolume(c: CvdCandle): { buyVol: number; sellVol: number; delta: number; buyPct: number } {
+function shouldIgnoreZeroTakerBuy(candles: readonly CvdCandle[]): boolean {
+  let posVolBars = 0;
+  for (const c of candles) {
+    if (Number.isFinite(c.volume) && c.volume > 0) {
+      posVolBars += 1;
+    }
+    if (typeof c.takerBuyVolume === "number" && Number.isFinite(c.takerBuyVolume) && c.takerBuyVolume > 0) {
+      return false;
+    }
+  }
+  return posVolBars >= 5;
+}
+
+function resolveBuySellVolume(
+  c: CvdCandle,
+  ignoreZeroTakerBuy = false,
+): { buyVol: number; sellVol: number; delta: number; buyPct: number } {
   const vol = Number.isFinite(c.volume) && c.volume > 0 ? c.volume : 0;
   if (vol <= 0) {
     return { buyVol: 0, sellVol: 0, delta: 0, buyPct: 50 };
   }
 
-  if (typeof c.takerBuyVolume === "number" && Number.isFinite(c.takerBuyVolume)) {
+  if (
+    typeof c.takerBuyVolume === "number"
+    && Number.isFinite(c.takerBuyVolume)
+    && !(ignoreZeroTakerBuy && c.takerBuyVolume === 0)
+  ) {
     const buyVol = clamp(c.takerBuyVolume, 0, vol);
     const sellVol = vol - buyVol;
     const delta = clamp(2 * buyVol - vol, -vol, vol);
@@ -158,11 +183,22 @@ export function calcCvdSeries(
 ): CvdResult {
   const n = candles.length;
   const points: CvdPoint[] = new Array(n);
+  const cumPosVol: number[] = new Array(n);
+  const cumPosBars: number[] = new Array(n);
+  const ignoreZeroTb = shouldIgnoreZeroTakerBuy(candles);
   let cvd = 0;
+  let totalPosVol = 0;
+  let posVolBars = 0;
 
   for (let i = 0; i < n; i++) {
     const c = candles[i];
-    const { delta, buyPct } = resolveBuySellVolume(c);
+    if (Number.isFinite(c.volume) && c.volume > 0) {
+      totalPosVol += c.volume;
+      posVolBars += 1;
+    }
+    cumPosVol[i] = totalPosVol;
+    cumPosBars[i] = posVolBars;
+    const { delta, buyPct } = resolveBuySellVolume(c, ignoreZeroTb);
     cvd += delta;
     points[i] = {
       time: c.time,
@@ -171,6 +207,13 @@ export function calcCvdSeries(
       buyPct,
     };
   }
+
+  const fixedMinDiff = opts.minCvdDiff !== undefined ? Math.max(0, opts.minCvdDiff) : null;
+  const minDiffAt = (idx: number): number => {
+    if (fixedMinDiff !== null) return fixedMinDiff;
+    const avg = cumPosBars[idx] > 0 ? cumPosVol[idx] / cumPosBars[idx] : 0;
+    return Math.max(1e-9, avg * 0.05);
+  };
 
   const lbL = Math.max(1, Math.trunc(opts.pivotLeft ?? 3));
   const lbR = Math.max(1, Math.trunc(opts.pivotRight ?? 3));
@@ -195,8 +238,10 @@ export function calcCvdSeries(
 
     for (let j = i - lbL; j <= i + lbR; j++) {
       if (j === i) continue;
-      if (curLow >= candles[j].low) isLow = false;
-      if (curHigh <= candles[j].high) isHigh = false;
+      const nbLow = candles[j].low;
+      const nbHigh = candles[j].high;
+      if (!Number.isFinite(nbLow) || curLow >= nbLow) isLow = false;
+      if (!Number.isFinite(nbHigh) || curHigh <= nbHigh) isHigh = false;
       if (!isLow && !isHigh) break;
     }
 
@@ -210,7 +255,7 @@ export function calcCvdSeries(
     const span = p2 - p1;
     if (span < minBars || span > maxBars) continue;
 
-    if (candles[p2].low < candles[p1].low && points[p2].cvd > points[p1].cvd) {
+    if (candles[p2].low < candles[p1].low && points[p2].cvd - points[p1].cvd > minDiffAt(p2)) {
       divergences.push({
         time: candles[p2].time,
         startTime: candles[p1].time,
@@ -226,7 +271,7 @@ export function calcCvdSeries(
     const span = p2 - p1;
     if (span < minBars || span > maxBars) continue;
 
-    if (candles[p2].high > candles[p1].high && points[p2].cvd < points[p1].cvd) {
+    if (candles[p2].high > candles[p1].high && points[p1].cvd - points[p2].cvd > minDiffAt(p2)) {
       divergences.push({
         time: candles[p2].time,
         startTime: candles[p1].time,
@@ -251,14 +296,18 @@ export function calcVolumeProfile(
     return { bins: [], pocPrice: 0, vahPrice: 0, valPrice: 0, maxVol: 0 };
   }
 
-  const numBins = clamp(Math.trunc(opts.bins ?? 28), 4, 160);
-  const valueAreaPct = clamp(opts.valueAreaPct ?? 0.7, 0.1, 0.99);
+  const rawBins = opts.bins !== undefined && Number.isFinite(opts.bins) ? opts.bins : 28;
+  const rawVa = opts.valueAreaPct !== undefined && Number.isFinite(opts.valueAreaPct) ? opts.valueAreaPct : 0.7;
+  const numBins = clamp(Math.trunc(rawBins), 4, 160);
+  const valueAreaPct = clamp(rawVa, 0.1, 0.99);
+  const ignoreZeroTb = shouldIgnoreZeroTakerBuy(candles);
 
   let minLow = Infinity;
   let maxHigh = -Infinity;
   for (const c of candles) {
-    if (Number.isFinite(c.low) && c.low < minLow) minLow = c.low;
-    if (Number.isFinite(c.high) && c.high > maxHigh) maxHigh = c.high;
+    if (!Number.isFinite(c.low) || !Number.isFinite(c.high) || c.high < c.low) continue;
+    if (c.low < minLow) minLow = c.low;
+    if (c.high > maxHigh) maxHigh = c.high;
   }
 
   if (!Number.isFinite(minLow) || !Number.isFinite(maxHigh)) {
@@ -269,7 +318,8 @@ export function calcVolumeProfile(
     let buyVol = 0;
     let sellVol = 0;
     for (const c of candles) {
-      const split = resolveBuySellVolume(c);
+      if (!Number.isFinite(c.low) || !Number.isFinite(c.high) || c.high < c.low) continue;
+      const split = resolveBuySellVolume(c, ignoreZeroTb);
       buyVol += split.buyVol;
       sellVol += split.sellVol;
     }
@@ -308,7 +358,8 @@ export function calcVolumeProfile(
   }
 
   for (const c of candles) {
-    const { buyVol, sellVol } = resolveBuySellVolume(c);
+    if (!Number.isFinite(c.low) || !Number.isFinite(c.high) || !Number.isFinite(c.close) || c.high < c.low) continue;
+    const { buyVol, sellVol } = resolveBuySellVolume(c, ignoreZeroTb);
     if (buyVol + sellVol <= 0) continue;
 
     if (c.high <= c.low) {
@@ -354,26 +405,47 @@ export function calcVolumeProfile(
     }
   }
 
-  const pocPrice = bins[pocIdx].priceMid;
   if (totalProfileVol <= 0) {
     return {
       bins,
-      pocPrice,
-      vahPrice: bins[pocIdx].priceHigh,
-      valPrice: bins[pocIdx].priceLow,
+      pocPrice: (minLow + maxHigh) * 0.5,
+      vahPrice: maxHigh,
+      valPrice: minLow,
       maxVol: 0,
     };
   }
 
+  const pocPrice = bins[pocIdx].priceMid;
   const targetVol = totalProfileVol * valueAreaPct;
   let lo = pocIdx;
   let hi = pocIdx;
   let acc = bins[pocIdx].totalVol;
 
   while (acc < targetVol && (lo > 0 || hi < numBins - 1)) {
-    const leftVol = lo > 0 ? bins[lo - 1].totalVol : -1;
-    const rightVol = hi < numBins - 1 ? bins[hi + 1].totalVol : -1;
-    if (rightVol > leftVol) {
+    const canLeft = lo > 0;
+    const canRight = hi < numBins - 1;
+    const dnVol = canLeft ? bins[lo - 1].totalVol + (lo > 1 ? bins[lo - 2].totalVol : 0) : -1;
+    const upVol = canRight ? bins[hi + 1].totalVol + (hi < numBins - 2 ? bins[hi + 2].totalVol : 0) : -1;
+    if (!canLeft) {
+      hi++;
+      acc += bins[hi].totalVol;
+    } else if (!canRight) {
+      lo--;
+      acc += bins[lo].totalVol;
+    } else if (upVol > dnVol) {
+      hi++;
+      acc += bins[hi].totalVol;
+    } else if (dnVol > upVol) {
+      lo--;
+      acc += bins[lo].totalVol;
+    } else if (upVol === 0 && dnVol === 0) {
+      hi++;
+      acc += bins[hi].totalVol;
+      if (acc < targetVol && lo > 0) {
+        lo--;
+        acc += bins[lo].totalVol;
+      }
+    } else if (hi - pocIdx <= pocIdx - lo) {
       hi++;
       acc += bins[hi].totalVol;
     } else {
@@ -429,6 +501,10 @@ export function calcRiskPlan(input: RiskPlanInput): RiskPlanMetrics {
   const levD = toScaledDecimal(leverage);
   const marginD = toScaledDecimal(marginUsd);
 
+  if (entryD <= 0n || slD <= 0n || tpD <= 0n || levD <= 0n || marginD <= 0n) {
+    return invalidRiskPlan("invalid_input", "กรุณากรอกราคา เลเวอเรจ และมาร์จิ้นให้มากกว่า 0");
+  }
+
   if (side === "long") {
     if (slD >= entryD) {
       return invalidRiskPlan("long_sl", "สถานะ Long: จุดตัดขาดทุน (SL) ต้องต่ำกว่าราคาเข้า");
@@ -461,16 +537,20 @@ export function calcRiskPlan(input: RiskPlanInput): RiskPlanMetrics {
   const estRewardUsd = divScaled(notionalD * rewardDistD, entryD * DEC_SCALE, 2);
   const roiTargetPct = divScaled(notionalD * rewardDistD * 100n, entryD * marginD, 2);
 
-  // Isolated liquidation approximation: long = entry * (1 - 1/lev + 0.005), short = entry * (1 + 1/lev - 0.005)
-  const mmrD = toScaledDecimal(0.005);
+  // Isolated liquidation approximation: bound mmr by 0.5 / leverage so liq never flips past entry at >=200x
+  const baseMmrD = toScaledDecimal(0.005);
   const invLevD = (DEC_SCALE * DEC_SCALE) / levD;
+  const halfInvLevD = invLevD / 2n;
+  const mmrD = baseMmrD < halfInvLevD ? baseMmrD : halfInvLevD;
   const liqFactorD =
     side === "long"
       ? DEC_SCALE - invLevD + mmrD
       : DEC_SCALE + invLevD - mmrD;
 
-  const rawLiq = divScaled(entryD * liqFactorD, DEC_SCALE * DEC_SCALE, 8);
-  const estLiqPrice = rawLiq > 0 ? rawLiq : 1e-8;
+  const liqDp = entry >= 1 ? 6 : entry >= 0.001 ? 8 : Math.min(12, Math.max(8, Math.ceil(-Math.log10(entry)) + 4));
+  const rawLiq = divScaled(entryD * liqFactorD, DEC_SCALE * DEC_SCALE, liqDp);
+  const estLiqPrice = rawLiq > 0 ? rawLiq : Math.max(Number.MIN_VALUE, entry * 1e-4);
+  const liqBeforeSl = side === "long" ? stopLoss <= estLiqPrice : stopLoss >= estLiqPrice;
 
   return {
     valid: true,
@@ -481,5 +561,6 @@ export function calcRiskPlan(input: RiskPlanInput): RiskPlanMetrics {
     estRiskUsd,
     estRewardUsd,
     roiTargetPct,
+    liqBeforeSl,
   };
 }

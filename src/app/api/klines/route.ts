@@ -84,7 +84,7 @@ export async function GET(req: Request) {
         forecastCache: undefined as "HIT" | "COMPUTED" | undefined,
       };
     }
-    const fcRes = await getSharedForecastCache().getOrComputeWithRedis(symbol, interval, candles, horizon, lrcLength);
+    const fcRes = await getSharedForecastCache().getOrComputeWithRedis(symbol, interval, candles, horizon, lrcLength, market);
     return {
       body: {
         symbol,

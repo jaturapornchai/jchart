@@ -286,8 +286,8 @@ export class RiskPlannerPrimitive implements ISeriesPrimitive<Time> {
     const precision = this.state.precision;
     const bounds = { width, height };
 
-    // 1. Profit Zone (entry .. tp) & Risk Zone (entry .. sl)
-    if (yEntry !== null && yTp !== null) {
+    // 1. Profit Zone (entry .. tp) & Risk Zone (entry .. sl) — only shade when plan geometry is valid
+    if (metrics.valid && yEntry !== null && yTp !== null) {
       const top = Math.max(0, Math.min(yEntry, yTp));
       const bottom = Math.min(height, Math.max(yEntry, yTp));
       if (bottom > top) {
@@ -295,7 +295,7 @@ export class RiskPlannerPrimitive implements ISeriesPrimitive<Time> {
         ctx.fillRect(0, top, width, bottom - top);
       }
     }
-    if (yEntry !== null && ySl !== null) {
+    if (metrics.valid && yEntry !== null && ySl !== null) {
       const top = Math.max(0, Math.min(yEntry, ySl));
       const bottom = Math.min(height, Math.max(yEntry, ySl));
       if (bottom > top) {
@@ -319,7 +319,8 @@ export class RiskPlannerPrimitive implements ISeriesPrimitive<Time> {
         ctx.stroke();
         ctx.restore();
 
-        const tooCloseToSl = ySl !== null && Math.abs(yLiq - ySl) < 22;
+        const minGapPx = Math.round(22 * readDocumentFontScale());
+        const tooCloseToSl = ySl !== null && Math.abs(yLiq - ySl) < minGapPx;
         if (!tooCloseToSl) {
           drawHandlePill(
             ctx,

@@ -261,20 +261,27 @@ function zNormalize(arr: readonly number[]): { vec: number[]; valid: boolean } {
 
 function weightedQuantile(values: readonly number[], weights: readonly number[], q: number): number {
   const pairs = values
-    .map((v, i) => ({ v, w: weights[i] }))
+    .map((v, i) => ({ v, w: Math.max(0, weights[i] ?? 0) }))
+    .filter((p) => Number.isFinite(p.v))
     .sort((a, b) => a.v - b.v);
+  if (pairs.length === 0) return 0;
   let totalW = 0;
   for (const p of pairs) totalW += p.w;
   if (totalW <= 0) return pairs[Math.floor(pairs.length / 2)]?.v ?? 0;
 
-  const target = q * totalW;
-  let cum = 0;
+  let cumBefore = 0;
+  const mids: number[] = new Array(pairs.length);
   for (let i = 0; i < pairs.length; i++) {
-    cum += pairs[i].w;
-    if (cum >= target) {
-      if (i === 0) return pairs[0].v;
-      const prevCum = cum - pairs[i].w;
-      const frac = pairs[i].w > 0 ? (target - prevCum) / pairs[i].w : 0;
+    mids[i] = (cumBefore + 0.5 * pairs[i].w) / totalW;
+    cumBefore += pairs[i].w;
+  }
+  if (q <= mids[0]) return pairs[0].v;
+  if (q >= mids[pairs.length - 1]) return pairs[pairs.length - 1].v;
+
+  for (let i = 1; i < pairs.length; i++) {
+    if (q <= mids[i]) {
+      const span = mids[i] - mids[i - 1];
+      const frac = span > 0 ? (q - mids[i - 1]) / span : 0;
       return pairs[i - 1].v + frac * (pairs[i].v - pairs[i - 1].v);
     }
   }
@@ -444,12 +451,12 @@ function projectRegimeLog(
     momentumPerBar = clamp(0.55 * e9Slope + 0.35 * e21Slope + crossSpread, -0.025, 0.025);
   }
 
-  // RSI overbought/oversold gentle mean-reversion pressure
+  // RSI overbought/oversold gentle mean-reversion pressure (aligned >= 70 / <= 30)
   let rsiPush = 0;
-  if (lastRsi > 70) rsiPush = -((lastRsi - 70) / 30) * 0.004;
-  else if (lastRsi < 30) rsiPush = ((30 - lastRsi) / 30) * 0.004;
+  if (lastRsi >= 70) rsiPush = -((lastRsi - 70) / 30) * 0.004;
+  else if (lastRsi <= 30) rsiPush = ((30 - lastRsi) / 30) * 0.004;
 
-  // Ornstein-Uhlenbeck pull toward LRC midline (half-life ~18 bars)
+  // Ornstein-Uhlenbeck pull toward LRC midline
   const ouLambda = Math.LN2 / 18;
   const gapToMid = clamp(endLogMid - anchorLog, -0.25, 0.25);
 
@@ -467,19 +474,21 @@ function projectRegimeLog(
   }
 
   const regimeDir = momentumPerBar + rsiPush + gapToMid * 0.02;
+  const emaDiffRel = lastEma9 && lastEma21 && lastEma21 > 0 ? (lastEma9 - lastEma21) / lastEma21 : 0;
+  const emaCrossUp = emaDiffRel > 0.0002;
+  const emaCrossDn = emaDiffRel < -0.0002;
+  const emaTag = emaCrossUp ? "EMA9>EMA21" : emaCrossDn ? "EMA9<EMA21" : "EMA9≈EMA21";
   const labelTh =
     lastRsi >= 70
       ? `RSI ${lastRsi.toFixed(0)} สูง (แรงดึงย่อตัว)`
       : lastRsi <= 30
         ? `RSI ${lastRsi.toFixed(0)} ต่ำ (แรงดีดกลับ)`
-        : regimeDir > 0.0005
-          ? `EMA9>EMA21 · RSI ${lastRsi.toFixed(0)}`
-          : regimeDir < -0.0005
-            ? `EMA9<EMA21 · RSI ${lastRsi.toFixed(0)}`
-            : `สมดุล · RSI ${lastRsi.toFixed(0)}`;
+        : regimeDir > 0.0005 || regimeDir < -0.0005
+          ? `${emaTag} · RSI ${lastRsi.toFixed(0)}`
+          : `สมดุล · RSI ${lastRsi.toFixed(0)}`;
 
   const mode =
-    lastRsi >= 70 ? "rsiHigh" : lastRsi <= 30 ? "rsiLow" : regimeDir > 0.0005 ? "bull" : regimeDir < -0.0005 ? "bear" : "flat";
+    lastRsi >= 70 ? "rsiHigh" : lastRsi <= 30 ? "rsiLow" : emaCrossUp && regimeDir > 0.0005 ? "bull" : emaCrossDn && regimeDir < -0.0005 ? "bear" : regimeDir > 0.0005 ? "bull" : regimeDir < -0.0005 ? "bear" : "flat";
   return { logPath, labelTh, mode, rsi: Math.round(lastRsi) };
 }
 
@@ -732,6 +741,7 @@ export function runWalkForwardBacktest(
     ({ logCloses, logReturns, closes, atrPct } = precomputed);
   } else {
     closes = candles.map((c) => c.close);
+    if (closes.some((c) => !Number.isFinite(c) || c <= 0)) return null;
     logCloses = closes.map((c) => Math.log(c));
     logReturns = new Array(Math.max(0, n - 1));
     for (let i = 0; i < n - 1; i++) logReturns[i] = logCloses[i + 1] - logCloses[i];
@@ -763,7 +773,7 @@ export function runWalkForwardBacktest(
       { candles, endIdx: anchorIdx, logCloses, logReturns, closes },
       interval,
       horizon,
-      atrPct[anchorIdx] || 0.01,
+      atrPct[anchorIdx] ?? 0.01,
       resolvedLrc,
     );
     const actualStart = closes[anchorIdx];
@@ -810,6 +820,7 @@ export function buildForecastResult(
   const n = candles.length;
   const endIdx = n - 1;
   const closes = candles.map((c) => c.close);
+  if (closes.some((c) => !Number.isFinite(c) || c <= 0)) return null;
   const logCloses = closes.map((c) => Math.log(c));
   const logReturns = new Array<number>(Math.max(0, n - 1));
   for (let i = 0; i < n - 1; i++) logReturns[i] = logCloses[i + 1] - logCloses[i];
@@ -821,7 +832,7 @@ export function buildForecastResult(
     { candles, endIdx, logCloses, logReturns, closes },
     interval,
     horizon,
-    atrPct[endIdx] || 0.01,
+    atrPct[endIdx] ?? 0.01,
     lrcLength,
   );
 
@@ -833,7 +844,14 @@ export function buildForecastResult(
   let finalConfidence = core.confidenceScore;
   if (backtest && backtest.sampleCount >= 5) {
     const dirBonus = ((backtest.directionHitRate - 50) / 50) * 15;
-    const skillBonus = backtest.naiveMapePct > 0 && backtest.mapePct <= backtest.naiveMapePct ? 5 : -5;
+    const skillBonus =
+      backtest.naiveMapePct > 0
+        ? backtest.mapePct <= backtest.naiveMapePct
+          ? 5
+          : -5
+        : backtest.mapePct === 0
+          ? 0
+          : -5;
     finalConfidence = Math.round(clamp(finalConfidence + dirBonus + skillBonus, 10, 95));
   }
 

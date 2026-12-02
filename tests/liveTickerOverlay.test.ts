@@ -136,4 +136,19 @@ test("liveTickerOverlay: patchSymbolWithHybridLive & patchClientSymbolsWithLiveP
   assert.ok(Math.abs(clientRes.next[0].priceChangePercent - 21) < 1e-6);
   assert.ok(Math.abs(clientRes.next[0].change1hPct - 10) < 1e-6);
   assert.equal(clientRes.next[1], items[1]);
+
+  // Tight live24h range (< 3.8%) recomputes isSqueeze=true even if stale base had wide range
+  const tightPatched = patchSymbolWithHybridLive(btcBase, 60100, {
+    symbol: "BTCUSDT",
+    lastPrice: 60100,
+    openPrice: 60000,
+    highPrice: 60600,
+    lowPrice: 59800,
+    priceChangePercent: 0.17,
+    quoteVolume: 9000000000,
+    tradeCount: 3500000,
+    closeTimeMs: 1796002200000,
+  });
+  assert.ok(Math.abs(tightPatched.range24hPct - ((60600 - 59800) / 59800) * 100) < 1e-6);
+  assert.equal(tightPatched.isSqueeze, true);
 });

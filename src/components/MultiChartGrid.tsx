@@ -33,6 +33,7 @@ import {
   toUsdtSymbol,
   type Candle,
   type KlineInterval,
+  type LrcLengthSetting,
   type MarketType,
 } from "@/lib/indicators";
 import { useI18n } from "@/components/LanguageProvider";
@@ -285,18 +286,16 @@ function cellChartOptions(mode: ThemeMode, intlLocale: string) {
   };
 }
 
+/** Floor to the latest candle with `time <= targetTime` so cross-TF sync never snaps into the future. */
 function findNearestCandleIndex(candles: readonly Candle[], targetTime: number): number {
   const n = candles.length;
   if (n === 0) return -1;
   let lo = 0;
   let hi = n - 1;
   while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (candles[mid].time < targetTime) lo = mid + 1;
-    else hi = mid;
-  }
-  if (lo > 0 && Math.abs(candles[lo - 1].time - targetTime) <= Math.abs(candles[lo].time - targetTime)) {
-    return lo - 1;
+    const mid = (lo + hi + 1) >> 1;
+    if (candles[mid].time <= targetTime) lo = mid;
+    else hi = mid - 1;
   }
   return lo;
 }
@@ -326,6 +325,8 @@ interface CellChartBundle {
   lrcLower: ISeriesApi<"Line">;
   candles: Candle[];
   precision: number;
+  symbol: string;
+  market: MarketType;
   interval: KlineInterval;
 }
 
@@ -347,6 +348,7 @@ interface MultiChartCellProps {
   showVolume: boolean;
   showEma921: boolean;
   showLrc: boolean;
+  lrcSetting: LrcLengthSetting;
   datalistId: string;
   livePrice: number | null;
   onSelectSlot: (idx: number) => void;
@@ -375,6 +377,7 @@ function MultiChartCell({
   showVolume,
   showEma921,
   showLrc,
+  lrcSetting,
   datalistId,
   livePrice,
   onSelectSlot,
@@ -512,6 +515,8 @@ function MultiChartCell({
       lrcLower,
       candles: [],
       precision: 2,
+      symbol: "",
+      market,
       interval: slot.interval,
     };
     bundleRef.current = bundle;
@@ -597,6 +602,13 @@ function MultiChartCell({
 
   useEffect(() => {
     const ac = new AbortController();
+    const curB = bundleRef.current;
+    if (curB) {
+      curB.candles = [];
+      curB.symbol = "";
+      curB.market = market;
+      curB.interval = slot.interval;
+    }
     setLoading(true);
     setError(null);
 
@@ -608,6 +620,8 @@ function MultiChartCell({
         const p = GRID_PALETTE[themeRef.current];
         const cloned = candles.slice();
         b.candles = cloned;
+        b.symbol = slot.symbol;
+        b.market = market;
         b.interval = slot.interval;
 
         const closes = cloned.map((c) => c.close);
@@ -650,7 +664,7 @@ function MultiChartCell({
         b.ema9.setData(ema9Data);
         b.ema21.setData(ema21Data);
 
-        const lrcLen = resolveLrcLength("auto", slot.interval);
+        const lrcLen = resolveLrcLength(lrcSetting, slot.interval);
         const lrcInput = cloned.length > lrcLen ? cloned.slice(0, -1) : cloned;
         const lrc = calcLinRegChannel(lrcInput, lrcLen, 2.0, 2.0);
         const lrcU: { time: UTCTimestamp; value: number }[] = [];
@@ -664,6 +678,13 @@ function MultiChartCell({
             lrcU.push({ time: t, value: mid + lrc.upperMult * lrc.stdDev });
             lrcM.push({ time: t, value: mid });
             lrcL.push({ time: t, value: mid - lrc.lowerMult * lrc.stdDev });
+          }
+          if (cloned.length > lrcLen && lrc.endIndex === cloned.length - 2) {
+            const projMid = lrc.endMid - lrc.slopeTv;
+            const lastT = cloned[cloned.length - 1].time as UTCTimestamp;
+            lrcU.push({ time: lastT, value: projMid + lrc.upperMult * lrc.stdDev });
+            lrcM.push({ time: lastT, value: projMid });
+            lrcL.push({ time: lastT, value: projMid - lrc.lowerMult * lrc.stdDev });
           }
         }
         b.lrcUpper.setData(lrcU);
@@ -692,12 +713,14 @@ function MultiChartCell({
       });
 
     return () => ac.abort();
-  }, [market, slot.symbol, slot.interval, reloadNonce]);
+  }, [market, slot.symbol, slot.interval, lrcSetting, reloadNonce]);
 
   useEffect(() => {
     if (market !== "um_futures" || livePrice === null) return;
     const b = bundleRef.current;
-    if (!b || b.candles.length === 0) return;
+    if (!b || b.candles.length === 0 || b.symbol !== slot.symbol || b.interval !== slot.interval || b.market !== market) {
+      return;
+    }
 
     const bucketSec = INTERVAL_SECONDS[slot.interval];
     const nowSec = Math.floor(Date.now() / 1000);
@@ -728,20 +751,62 @@ function MultiChartCell({
     }
 
     if (!updated) return;
+    const isNewBar = liveBarTime > last.time;
+    const closes = b.candles.map((c) => c.close);
+    const e9Tail = calcEma(closes, 9)[closes.length - 1];
+    const e21Tail = calcEma(closes, 21)[closes.length - 1];
     try {
+      const tUp = updated.time as UTCTimestamp;
+      const p = GRID_PALETTE[themeRef.current];
       b.candle.update({
-        time: updated.time as UTCTimestamp,
+        time: tUp,
         open: updated.open,
         high: updated.high,
         low: updated.low,
         close: updated.close,
       });
+      if (isNewBar) {
+        b.volume.update({
+          time: tUp,
+          value: updated.volume,
+          color: updated.close >= updated.open ? p.volUp : p.volDown,
+        });
+      }
+      if (e9Tail !== null) b.ema9.update({ time: tUp, value: e9Tail });
+      if (e21Tail !== null) b.ema21.update({ time: tUp, value: e21Tail });
+      if (isNewBar) {
+        const lrcLen = resolveLrcLength(lrcSetting, slot.interval);
+        const lrcInput = b.candles.length > lrcLen ? b.candles.slice(0, -1) : b.candles;
+        const lrc = calcLinRegChannel(lrcInput, lrcLen, 2.0, 2.0);
+        const lrcU: { time: UTCTimestamp; value: number }[] = [];
+        const lrcM: { time: UTCTimestamp; value: number }[] = [];
+        const lrcL: { time: UTCTimestamp; value: number }[] = [];
+        if (lrc) {
+          for (let i = lrc.startIndex; i <= lrc.endIndex; i++) {
+            const jBack = lrc.endIndex - i;
+            const mid = lrc.endMid + lrc.slopeTv * jBack;
+            const t = b.candles[i].time as UTCTimestamp;
+            lrcU.push({ time: t, value: mid + lrc.upperMult * lrc.stdDev });
+            lrcM.push({ time: t, value: mid });
+            lrcL.push({ time: t, value: mid - lrc.lowerMult * lrc.stdDev });
+          }
+          if (b.candles.length > lrcLen && lrc.endIndex === b.candles.length - 2) {
+            const projMid = lrc.endMid - lrc.slopeTv;
+            lrcU.push({ time: tUp, value: projMid + lrc.upperMult * lrc.stdDev });
+            lrcM.push({ time: tUp, value: projMid });
+            lrcL.push({ time: tUp, value: projMid - lrc.lowerMult * lrc.stdDev });
+          }
+        }
+        b.lrcUpper.setData(lrcU);
+        b.lrcMid.setData(lrcM);
+        b.lrcLower.setData(lrcL);
+      }
     } catch {
       /* ignore transient chart update error during teardown */
     }
     const pct = updated.open > 0 ? ((updated.close - updated.open) / updated.open) * 100 : 0;
     setQuote({ price: updated.close, pct, precision: b.precision });
-  }, [livePrice, market, slot.interval]);
+  }, [livePrice, market, slot.symbol, slot.interval, lrcSetting]);
 
   const commitSymbolDraft = useCallback(
     (rawValue: string) => {
@@ -924,6 +989,7 @@ export interface MultiChartGridProps {
   showVolume: boolean;
   showEma921: boolean;
   showLrc: boolean;
+  lrcSetting?: LrcLengthSetting;
   symbolOptions?: readonly string[];
   livePrices: ReadonlyMap<string, number> | Readonly<Record<string, number>> | null;
   onSelectSlot: (idx: number) => void;
@@ -1002,6 +1068,7 @@ export function MultiChartGrid({
   showVolume,
   showEma921,
   showLrc,
+  lrcSetting = "auto",
   symbolOptions,
   livePrices,
   onSelectSlot,
@@ -1598,6 +1665,7 @@ export function MultiChartGrid({
             showVolume={showVolume}
             showEma921={showEma921}
             showLrc={showLrc}
+            lrcSetting={lrcSetting}
             datalistId={datalistId}
             livePrice={readLivePrice(livePrices, slot.symbol)}
             onSelectSlot={onSelectSlot}

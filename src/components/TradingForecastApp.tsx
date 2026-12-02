@@ -507,9 +507,13 @@ function buildComputed(candles: Candle[], lrcLength = 150): ComputedData {
       lrcMid.push({ time: t, value: lm });
       lrcLower.push({ time: t, value: ll });
     } else if (lrc && candles.length > lrcLength && i === candles.length - 1 && lrc.endIndex === candles.length - 2) {
-      lu = lrc.endUpper;
-      lm = lrc.endMid;
-      ll = lrc.endLower;
+      // Project closed-bar regression line 1 step forward onto the forming candle
+      lm = lrc.endMid - lrc.slopeTv;
+      lu = lm + lrc.upperMult * lrc.stdDev;
+      ll = lm - lrc.lowerMult * lrc.stdDev;
+      lrcUpper.push({ time: t, value: lu });
+      lrcMid.push({ time: t, value: lm });
+      lrcLower.push({ time: t, value: ll });
     }
 
     const bar: HudBar = {
@@ -1018,6 +1022,7 @@ export function TradingForecastApp() {
   const hudUpdaterRef = useRef<((bar: HudBar | null, fc: ForecastPoint | null) => void) | null>(null);
   const refs = useRef<ChartRefs | null>(null);
   const dataRef = useRef<ComputedData | null>(null);
+  const dataMetaRef = useRef<{ symbol: string; interval: KlineInterval; market: WorkspaceMarket } | null>(null);
   const forecastRef = useRef<ForecastResult | null>(null);
   const forecastByTimeRef = useRef<Map<number, ForecastPoint>>(new Map());
   const btCacheRef = useRef<{ key: string; metrics: BacktestMetrics | null } | null>(null);
@@ -1110,12 +1115,15 @@ export function TradingForecastApp() {
   const coin = coinFromSymbol(symbol);
   const isCurrentFav = useMemo(() => favorites.some((f) => f.toUpperCase() === symbol.toUpperCase()), [favorites, symbol]);
 
+  const riskPlanKey = `${market}|${symbol}`;
   const activeRiskPlan = useMemo(
-    () => (showRiskPlan ? (riskPlans[symbol] ?? null) : null),
-    [showRiskPlan, riskPlans, symbol],
+    () => (showRiskPlan ? (riskPlans[riskPlanKey] ?? null) : null),
+    [showRiskPlan, riskPlans, riskPlanKey],
   );
   const activeRiskPlanRef = useRef<RiskPlanState | null>(null);
   activeRiskPlanRef.current = activeRiskPlan;
+  const activeFiboRef = useRef<FiboSet | null>(null);
+  activeFiboRef.current = activeFibo;
   const riskMetrics = useMemo(
     () => (activeRiskPlan ? calcRiskPlan(activeRiskPlan) : null),
     [activeRiskPlan],
@@ -1600,7 +1608,8 @@ export function TradingForecastApp() {
       const first = res.triggered[0];
       const condText = first.condition === "above" ? tRef.current("alert.touchUp") : tRef.current("alert.touchDown");
       const extraCount = res.triggered.length > 1 ? ` ${tRef.current("alert.extra", { n: res.triggered.length - 1 })}` : "";
-      setAlertToast(`🔔 ${coinFromSymbol(first.symbol)} ${condText} ${formatChartPrice(first.targetPrice, precisionRef.current)}${extraCount}`);
+      const alertPrec = calcPricePrecision([first.targetPrice]).precision;
+      setAlertToast(`🔔 ${coinFromSymbol(first.symbol)} ${condText} ${formatChartPrice(first.targetPrice, alertPrec)}${extraCount}`);
       if (alertToastTimerRef.current !== null) window.clearTimeout(alertToastTimerRef.current);
       alertToastTimerRef.current = window.setTimeout(() => setAlertToast(null), 6000);
     }
@@ -2429,7 +2438,8 @@ export function TradingForecastApp() {
       if (histBar) {
         hudUpdaterRef.current?.(histBar, null);
       } else {
-        hudUpdaterRef.current?.(null, forecastByTimeRef.current.get(t) ?? null);
+        const fcPt = showForecastRef.current ? (forecastByTimeRef.current.get(t) ?? null) : null;
+        hudUpdaterRef.current?.(null, fcPt);
       }
     };
 
@@ -2442,15 +2452,19 @@ export function TradingForecastApp() {
       const paneEl = pricePane.getHTMLElement();
       if (!paneEl) return null;
       const paneRect = paneEl.getBoundingClientRect();
+      const leftScaleW = bundle.chart.priceScale("left").width();
+      const paneSz = bundle.chart.paneSize(pricePane.paneIndex());
+      const localX = ev.clientX - paneRect.left - leftScaleW;
+      const localY = ev.clientY - paneRect.top;
       if (
-        ev.clientX < paneRect.left
-        || ev.clientX > paneRect.right
-        || ev.clientY < paneRect.top
-        || ev.clientY > paneRect.bottom
+        localX < 0
+        || localX > paneSz.width
+        || localY < 0
+        || localY > paneSz.height
       ) {
         return null;
       }
-      return ev.clientY - paneRect.top;
+      return localY;
     };
 
     const onStageMouseDown = (ev: MouseEvent) => {
@@ -2496,9 +2510,9 @@ export function TradingForecastApp() {
       const dp = Math.min(8, Math.max(0, precisionRef.current + 1));
       const rounded = Number(px.toFixed(dp));
       if (!Number.isFinite(rounded) || rounded <= 0) return;
-      const sym = symbolRef.current;
+      const rkKey = `${marketRef.current}|${symbolRef.current}`;
       setRiskPlans((prev) => {
-        const cur = prev[sym];
+        const cur = prev[rkKey];
         if (!cur) return prev;
         const next: RiskPlanState =
           handle === "entry"
@@ -2506,7 +2520,7 @@ export function TradingForecastApp() {
             : handle === "sl"
               ? { ...cur, stopLoss: rounded }
               : { ...cur, takeProfit: rounded };
-        return { ...prev, [sym]: next };
+        return { ...prev, [rkKey]: next };
       });
     };
 
@@ -2640,7 +2654,7 @@ export function TradingForecastApp() {
           return;
         }
         if (Math.abs(clickedPrice - draftA.price) <= 0) return;
-        const key = `${symbolRef.current}|${intervalRef.current}`;
+        const key = `${marketRef.current}|${symbolRef.current}|${intervalRef.current}`;
         setManualFibos((prev) => {
           const entries = Object.entries(prev).filter(([k]) => k !== key);
           entries.push([
@@ -2822,6 +2836,7 @@ export function TradingForecastApp() {
       if (!r) return;
       r.chart.applyOptions({ layout: { fontSize: Math.round(11 * scale) } });
       r.fiboOverlay.redraw();
+      r.vpvrPrimitive.redraw();
       r.riskPrimitive.redraw();
       r.replayOverlay.redraw();
     };
@@ -2891,14 +2906,14 @@ export function TradingForecastApp() {
       }
       syncDivergences(r, theme, showRsiDivRef.current);
       syncForecastOnChart(r, forecastRef.current, theme, showForecastRef.current, showModelsRef.current, dataRef.current.precision, dataRef.current.minMove);
-      syncFiboOnChart(r, theme, showFiboRef.current, activeFibo, fiboDraftARef.current, {
+      syncFiboOnChart(r, theme, showFiboRef.current, activeFiboRef.current, fiboDraftARef.current, {
         showBands: showFiboBgRef.current,
         includeExtensions: showFiboExtRef.current,
         drawMode: fiboDrawModeRef.current,
         precision: dataRef.current.precision,
       });
     }
-  }, [theme, intlLocale, activeFibo, syncCvdSeriesData, syncDivergences, syncForecastOnChart, syncFiboOnChart]);
+  }, [theme, intlLocale, syncCvdSeriesData, syncDivergences, syncForecastOnChart, syncFiboOnChart]);
 
   // Watermark sync
   useEffect(() => {
@@ -2923,8 +2938,11 @@ export function TradingForecastApp() {
   // Recompute lightweight LRC channel immediately and fetch heavy ensemble + backtest from backend
   useEffect(() => {
     const prev = dataRef.current;
+    const meta = dataMetaRef.current;
     const r = refs.current;
-    if (!prev || prev.candles.length === 0) return;
+    if (!prev || prev.candles.length === 0 || !meta || meta.symbol !== symbol || meta.interval !== interval || meta.market !== market) {
+      return;
+    }
 
     const computed = buildComputed(prev.candles, resolvedLrcLen);
     dataRef.current = computed;
@@ -2997,11 +3015,6 @@ export function TradingForecastApp() {
       applyFc(fc);
     };
 
-    if (market !== "um_futures") {
-      computeLocalFc();
-      return;
-    }
-
     forecastAbortRef.current?.abort();
     const ac = new AbortController();
     forecastAbortRef.current = ac;
@@ -3009,7 +3022,7 @@ export function TradingForecastApp() {
     void (async () => {
       try {
         const res = await fetch(
-          `/api/forecast?symbol=${encodeURIComponent(symbol)}&interval=${interval}&horizon=${horizon}&lrc=${resolvedLrcLen}`,
+          `/api/forecast?symbol=${encodeURIComponent(symbol)}&market=${encodeURIComponent(market)}&interval=${interval}&horizon=${horizon}&lrc=${resolvedLrcLen}`,
           { cache: "no-store", signal: ac.signal },
         );
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -3096,14 +3109,16 @@ export function TradingForecastApp() {
   }, [theme, showVpvr, barCount, latest?.close, latest?.time, precision]);
 
   useEffect(() => {
-    if (!showRiskPlan || riskPlans[symbol]) return;
+    if (!showRiskPlan || riskPlans[riskPlanKey]) return;
+    const meta = dataMetaRef.current;
+    if (!meta || meta.symbol !== symbol || meta.market !== market) return;
     const candles = dataRef.current?.candles;
     if (!candles || candles.length === 0) return;
     const seeded = seedDefaultRiskPlan(candles, precision);
     if (seeded) {
-      setRiskPlans((prev) => (prev[symbol] ? prev : { ...prev, [symbol]: seeded }));
+      setRiskPlans((prev) => (prev[riskPlanKey] ? prev : { ...prev, [riskPlanKey]: seeded }));
     }
-  }, [showRiskPlan, symbol, barCount, precision, riskPlans]);
+  }, [showRiskPlan, market, symbol, riskPlanKey, barCount, precision, riskPlans]);
 
   useEffect(() => {
     const r = refs.current;
@@ -3136,11 +3151,11 @@ export function TradingForecastApp() {
     syncDivergences(r, themeRef.current, showRsiDiv);
   }, [showRsiDiv, syncDivergences]);
 
-  // Cancel any in-progress A->B manual Fibo drawing on symbol/TF switch or Escape key
+  // Cancel any in-progress A->B manual Fibo drawing on symbol/TF/market switch or Escape key
   useEffect(() => {
     setFiboDrawMode("idle");
     setFiboDraftA(null);
-  }, [symbol, interval]);
+  }, [market, symbol, interval]);
 
   // Leaving draw mode must drop the stale cursor so the overlay stops its RAF loop
   useEffect(() => {
@@ -3161,7 +3176,7 @@ export function TradingForecastApp() {
   }, [fiboDrawMode]);
 
   // Compute & render Auto/Manual Fibonacci retracement + extension levels on chart
-  const fiboKey = `${symbol}|${interval}`;
+  const fiboKey = `${market}|${symbol}|${interval}`;
   const activeManualFibo = manualFibos[fiboKey] ?? null;
   const resolvedFiboLookback = resolveFiboLookback(fiboLookback, interval);
 
@@ -3169,7 +3184,11 @@ export function TradingForecastApp() {
     const candles = dataRef.current?.candles;
     let nextFibo: FiboSet | null = null;
     if (showFibo && candles && candles.length >= 5) {
-      const anchor = activeManualFibo
+      const lastBarTime = candles[candles.length - 1].time;
+      const manualAllowed =
+        activeManualFibo
+        && (replayMode === "idle" || Math.max(activeManualFibo.startTime, activeManualFibo.endTime) <= lastBarTime);
+      const anchor = manualAllowed
         ? { ...activeManualFibo, mode: "manual" as const }
         : detectAutoFiboAnchor(candles, resolvedFiboLookback);
       nextFibo = buildFiboSet(anchor, { includeExtensions: showFiboExt });
@@ -3186,6 +3205,7 @@ export function TradingForecastApp() {
     }
   }, [
     showFibo,
+    replayMode,
     resolvedFiboLookback,
     showFiboExt,
     showFiboBg,
@@ -3194,6 +3214,8 @@ export function TradingForecastApp() {
     fiboDraftA,
     barCount,
     latest?.time,
+    latest?.high,
+    latest?.low,
     syncFiboOnChart,
   ]);
 
@@ -3297,6 +3319,9 @@ export function TradingForecastApp() {
       setLatestDiv(computed.divs[computed.divs.length - 1] ?? null);
       setLatestBo(computed.latestBreakout);
       setBarCount(merged.length);
+      if (hoverTimeRef.current !== null) {
+        hudUpdaterRef.current?.(computed.byTime.get(hoverTimeRef.current) ?? null, null);
+      }
 
       if (r) {
         applyChartSeriesData(r, computed, themeRef.current);
@@ -3332,7 +3357,11 @@ export function TradingForecastApp() {
       const lrcLen = lrcLenRef.current;
       const computed = buildComputed(candles, lrcLen);
       dataRef.current = computed;
+      dataMetaRef.current = { symbol: targetSymbol, interval: targetInterval, market: targetMarket };
       setLatest(computed.latest);
+      if (hoverTimeRef.current !== null) {
+        hudUpdaterRef.current?.(computed.byTime.get(hoverTimeRef.current) ?? null, null);
+      }
       setPrecision(computed.precision);
       setDivCount(computed.divs.length);
       setCvdDivCount(computed.cvdDivs.length);
@@ -3446,6 +3475,8 @@ export function TradingForecastApp() {
   const fetchKlines = useCallback(async (resetZoom: boolean, forceFresh = false) => {
     if (!resetZoom && replayModeRef.current !== "idle") return;
     inflightRef.current?.abort();
+    forecastAbortRef.current?.abort();
+    forecastAbortRef.current = null;
     const ac = new AbortController();
     inflightRef.current = ac;
     const cacheKey = `${market}|${symbol}|${interval}`;
@@ -3483,12 +3514,16 @@ export function TradingForecastApp() {
         hasMoreHistoryRef.current = true;
         setHasMoreHistory(true);
         dataRef.current = null;
+        dataMetaRef.current = null;
         forecastRef.current = null;
         forecastByTimeRef.current = new Map();
         hasLoadedFullRef.current = false;
         setLoading(true);
         setLatest(null);
         setForecast(null);
+        setDivCount(0);
+        setLatestDiv(null);
+        setBarCount(0);
         setBoCount(0);
         setCvdDivCount(0);
         setLatestBo(null);
@@ -3552,15 +3587,14 @@ export function TradingForecastApp() {
       const lastNow = candles[candles.length - 1];
       let serverForecast = json.forecast;
       if (
-        market === "um_futures"
-        && serverForecast === undefined
+        serverForecast === undefined
         && prevCandles.length > 0
         && reqLimit < KLINE_HISTORY_LIMIT
         && (newBars > 0 || prevLastClose !== lastNow.close)
       ) {
         try {
           const fcRes = await fetch(
-            `/api/forecast?symbol=${encodeURIComponent(symbol)}&interval=${interval}&horizon=${horizonRef.current}&lrc=${lrcLenRef.current}`,
+            `/api/forecast?symbol=${encodeURIComponent(symbol)}&market=${encodeURIComponent(market)}&interval=${interval}&horizon=${horizonRef.current}&lrc=${lrcLenRef.current}`,
             { cache: "no-store", signal: ac.signal },
           );
           if (fcRes.ok && !ac.signal.aborted && sessionGenRef.current === gen) {
@@ -3663,11 +3697,129 @@ export function TradingForecastApp() {
           });
           const prevLast = curData.candles[curData.candles.length - 1];
           const nextLast = nextCandles[nextCandles.length - 1];
-          if (nextLast.time >= prevLast.time && (nextLast.time !== prevLast.time || nextLast.close !== prevLast.close)) {
+          const barChanged =
+            nextLast.time > prevLast.time
+            || nextLast.close !== prevLast.close
+            || nextLast.high !== prevLast.high
+            || nextLast.low !== prevLast.low
+            || nextLast.volume !== prevLast.volume;
+
+          if (nextLast.time >= prevLast.time && barChanged) {
+            const isNewBar = nextLast.time > prevLast.time;
             curData.candles = nextCandles;
+
+            const closes = nextCandles.map((c) => c.close);
+            const tailIdx = closes.length - 1;
+            const tLast = nextLast.time as UTCTimestamp;
+            const e9Arr = calcEma(closes, 9);
+            const e21Arr = calcEma(closes, 21);
+            const e20Arr = calcEma(closes, 20);
+            const s50Arr = calcSma(closes, 50);
+            const r14Arr = calcRsi(closes, 14);
+            const lastE9 = e9Arr[tailIdx];
+            const lastE21 = e21Arr[tailIdx];
+            const lastE20 = e20Arr[tailIdx];
+            const lastS50 = s50Arr[tailIdx];
+            const lastR14 = r14Arr[tailIdx];
+
+            const upsertPoint = (arr: { time: UTCTimestamp; value: number }[], val: number | null) => {
+              if (val === null) return;
+              const prevPt = arr[arr.length - 1];
+              if (prevPt && Number(prevPt.time) === nextLast.time) {
+                prevPt.value = val;
+              } else {
+                arr.push({ time: tLast, value: val });
+              }
+            };
+            upsertPoint(curData.ema9, lastE9);
+            upsertPoint(curData.ema21, lastE21);
+            upsertPoint(curData.ema20, lastE20);
+            upsertPoint(curData.sma50, lastS50);
+            upsertPoint(curData.rsi14, lastR14);
+
+            const cvdRes = calcCvdSeries(nextCandles);
+            curData.cvdPoints = cvdRes.points;
+            const cvdDivChanged = cvdRes.divergences.length !== curData.cvdDivs.length;
+            curData.cvdDivs = cvdRes.divergences;
+            const lastCvd = cvdRes.points[cvdRes.points.length - 1] ?? null;
+
+            const bo = detectBreakouts(nextCandles, { lookback: 20, minGap: 6, strongVolRatio: 1.5 });
+            const lastBoUpper = bo.upper[tailIdx];
+            const lastBoLower = bo.lower[tailIdx];
+            const boByTime = new Map<number, BreakoutSignal>();
+            for (const sig of bo.signals) boByTime.set(sig.time, sig);
+            const lastBoSig = boByTime.get(nextLast.time) ?? null;
+            const prevBoSigCount = curData.breakouts.length;
+            curData.breakouts = bo.signals;
+            curData.breakoutByTime = boByTime;
+            curData.latestBreakout = bo.signals[bo.signals.length - 1] ?? null;
+            upsertPoint(curData.boUpper, lastBoUpper);
+            upsertPoint(curData.boLower, lastBoLower);
+
+            let rsiDivChanged = false;
+            if (isNewBar) {
+              const divs = detectRsiDivergences(nextCandles, r14Arr, { includeHidden: false });
+              rsiDivChanged = divs.length !== curData.divs.length;
+              curData.divs = divs;
+              const divByEnd = new Map<number, RsiDivergence>();
+              for (const d of divs) divByEnd.set(d.endTime, d);
+              curData.divByEndTime = divByEnd;
+            }
+
+            const lrcLen = lrcLenRef.current;
+            let curLrc = curData.lrc;
+            if (isNewBar) {
+              const lrcCandles = nextCandles.length > lrcLen ? nextCandles.slice(0, -1) : nextCandles;
+              curLrc = calcLinRegChannel(lrcCandles, lrcLen, 2.0, 2.0);
+              curData.lrc = curLrc;
+              const nextLrcU: { time: UTCTimestamp; value: number }[] = [];
+              const nextLrcM: { time: UTCTimestamp; value: number }[] = [];
+              const nextLrcL: { time: UTCTimestamp; value: number }[] = [];
+              if (curLrc) {
+                for (let idx = curLrc.startIndex; idx <= curLrc.endIndex; idx++) {
+                  const jBack = curLrc.endIndex - idx;
+                  const m = curLrc.endMid + curLrc.slopeTv * jBack;
+                  const u = m + curLrc.upperMult * curLrc.stdDev;
+                  const l = m - curLrc.lowerMult * curLrc.stdDev;
+                  const cBar = nextCandles[idx];
+                  const tt = cBar.time as UTCTimestamp;
+                  nextLrcU.push({ time: tt, value: u });
+                  nextLrcM.push({ time: tt, value: m });
+                  nextLrcL.push({ time: tt, value: l });
+                  const existingHud = curData.byTime.get(cBar.time);
+                  if (existingHud) {
+                    existingHud.lrcUpper = u;
+                    existingHud.lrcMid = m;
+                    existingHud.lrcLower = l;
+                  }
+                }
+                if (nextCandles.length > lrcLen && curLrc.endIndex === nextCandles.length - 2) {
+                  const pm = curLrc.endMid - curLrc.slopeTv;
+                  nextLrcU.push({ time: tLast, value: pm + curLrc.upperMult * curLrc.stdDev });
+                  nextLrcM.push({ time: tLast, value: pm });
+                  nextLrcL.push({ time: tLast, value: pm - curLrc.lowerMult * curLrc.stdDev });
+                }
+              }
+              curData.lrcUpper = nextLrcU;
+              curData.lrcMid = nextLrcM;
+              curData.lrcLower = nextLrcL;
+            }
+
+            let lu = curData.latest.lrcUpper;
+            let lm = curData.latest.lrcMid;
+            let ll = curData.latest.lrcLower;
+            if (curLrc && nextCandles.length > lrcLen && curLrc.endIndex === nextCandles.length - 2) {
+              lm = curLrc.endMid - curLrc.slopeTv;
+              lu = lm + curLrc.upperMult * curLrc.stdDev;
+              ll = lm - curLrc.lowerMult * curLrc.stdDev;
+            } else if (curLrc && curLrc.endIndex === nextCandles.length - 1) {
+              lm = curLrc.endMid;
+              lu = curLrc.endUpper;
+              ll = curLrc.endLower;
+            }
+
             const nextPct = nextLast.open > 0 ? ((nextLast.close - nextLast.open) / nextLast.open) * 100 : 0;
             const nextLatest: HudBar = {
-              ...curData.latest,
               time: nextLast.time,
               open: nextLast.open,
               high: nextLast.high,
@@ -3675,28 +3827,85 @@ export function TradingForecastApp() {
               close: nextLast.close,
               volume: nextLast.volume,
               pct: nextPct,
+              ema9: lastE9,
+              ema21: lastE21,
+              ema20: lastE20,
+              sma50: lastS50,
+              lrcUpper: lu,
+              lrcMid: lm,
+              lrcLower: ll,
+              rsi14: lastR14,
+              boUpper: lastBoUpper,
+              boLower: lastBoLower,
+              breakout: lastBoSig,
             };
             curData.latest = nextLatest;
             curData.byTime.set(nextLast.time, nextLatest);
 
             const r = refs.current;
             if (r) {
+              const p = PALETTE[themeRef.current];
               try {
                 r.candle.update({
-                  time: nextLast.time as UTCTimestamp,
+                  time: tLast,
                   open: nextLast.open,
                   high: nextLast.high,
                   low: nextLast.low,
                   close: nextLast.close,
                 });
                 if (r.volume) {
-                  const p = PALETTE[themeRef.current];
                   const upC = r.volumeIsOverlay ? p.volOverlayUp : p.volUp;
                   const dnC = r.volumeIsOverlay ? p.volOverlayDown : p.volDown;
                   r.volume.update({
-                    time: nextLast.time as UTCTimestamp,
+                    time: tLast,
                     value: nextLast.volume,
                     color: nextLast.close >= nextLast.open ? upC : dnC,
+                  });
+                }
+                if (lastE9 !== null) r.ema9.update({ time: tLast, value: lastE9 });
+                if (lastE21 !== null) r.ema21.update({ time: tLast, value: lastE21 });
+                if (lastE20 !== null) r.ema20.update({ time: tLast, value: lastE20 });
+                if (lastS50 !== null) r.sma50.update({ time: tLast, value: lastS50 });
+                if (lastBoUpper !== null) r.boUpper.update({ time: tLast, value: lastBoUpper });
+                if (lastBoLower !== null) r.boLower.update({ time: tLast, value: lastBoLower });
+                if (r.rsi && lastR14 !== null) r.rsi.update({ time: tLast, value: lastR14 });
+                if (lastCvd && r.cvdHist && r.cvdLine) {
+                  r.cvdHist.update({
+                    time: tLast,
+                    value: lastCvd.delta,
+                    color: lastCvd.delta >= 0 ? p.cvdUp : p.cvdDown,
+                  });
+                  r.cvdLine.update({ time: tLast, value: lastCvd.cvd });
+                  if (cvdDivChanged && r.cvdMarkers) {
+                    const mks: SeriesMarker<Time>[] = curData.cvdDivs.slice(-MAX_DIV_LINES).map((d) => ({
+                      time: d.time as UTCTimestamp,
+                      position: d.kind === "bull" ? "belowBar" : "aboveBar",
+                      color: d.kind === "bull" ? p.up : p.down,
+                      shape: d.kind === "bull" ? "arrowUp" : "arrowDown",
+                      text: d.kind === "bull" ? "CVD+" : "CVD-",
+                    }));
+                    mks.sort((a, b) => Number(a.time) - Number(b.time));
+                    r.cvdMarkers.setMarkers(mks);
+                  }
+                }
+                if (isNewBar) {
+                  r.lrcUpper.setData(curData.lrcUpper);
+                  r.lrcMid.setData(curData.lrcMid);
+                  r.lrcLower.setData(curData.lrcLower);
+                  if (rsiDivChanged) {
+                    syncDivergences(r, themeRef.current, showRsiDivRef.current);
+                  } else if (bo.signals.length !== prevBoSigCount || lastBoSig) {
+                    syncCandleMarkers(r, themeRef.current, showRsiDivRef.current, showBreakoutRef.current);
+                  }
+                } else if (bo.signals.length !== prevBoSigCount || lastBoSig) {
+                  syncCandleMarkers(r, themeRef.current, showRsiDivRef.current, showBreakoutRef.current);
+                }
+                if (showVpvrRef.current) {
+                  r.vpvrPrimitive.setState({
+                    theme: themeRef.current,
+                    visible: true,
+                    candles: nextCandles,
+                    precision: curData.precision,
                   });
                 }
               } catch {
@@ -3704,6 +3913,19 @@ export function TradingForecastApp() {
               }
             }
 
+            if (isNewBar) setBarCount(nextCandles.length);
+            if (bo.signals.length !== prevBoSigCount) {
+              setBoCount(bo.signals.length);
+              setLatestBo(curData.latestBreakout);
+            }
+            if (cvdDivChanged) setCvdDivCount(curData.cvdDivs.length);
+            if (rsiDivChanged) {
+              setDivCount(curData.divs.length);
+              setLatestDiv(curData.divs[curData.divs.length - 1] ?? null);
+            }
+            if (hoverTimeRef.current === nextLast.time) {
+              hudUpdaterRef.current?.(nextLatest, null);
+            }
             setLatest(nextLatest);
             putClientCache("um_futures", activeSym, activeTf, nextCandles, hasMoreHistoryRef.current);
           }
@@ -3896,6 +4118,8 @@ export function TradingForecastApp() {
     setReplayMode("pick");
     const r = refs.current;
     if (r) {
+      hoverTimeRef.current = null;
+      hudUpdaterRef.current?.(null, null);
       const prevRange = r.chart.timeScale().getVisibleLogicalRange();
       const computed = buildComputed(master, lrcLenRef.current);
       dataRef.current = computed;
@@ -3995,6 +4219,8 @@ export function TradingForecastApp() {
     if (!r || master.length === 0) return;
     const idx = Math.max(0, Math.min(master.length - 1, replayIndex));
     const slice = master.slice(0, idx + 1);
+    hoverTimeRef.current = null;
+    hudUpdaterRef.current?.(null, null);
     const prevRange = r.chart.timeScale().getVisibleLogicalRange();
     const computed = buildComputed(slice, lrcLenRef.current);
     dataRef.current = computed;
@@ -4260,11 +4486,11 @@ export function TradingForecastApp() {
   }, []);
 
   const handleRiskPlanChange = useCallback((next: RiskPlanState) => {
-    const sym = symbolRef.current;
+    const key = `${marketRef.current}|${symbolRef.current}`;
     const dp = Math.min(8, Math.max(0, precisionRef.current + 1));
     const roundPx = (v: number) => Number(v.toFixed(dp));
     setRiskPlans((prev) => {
-      const cur = prev[sym];
+      const cur = prev[key];
       let adjusted = next;
       if (cur && cur.side !== next.side && Number.isFinite(next.entry) && next.entry > 0) {
         const slDist = Math.max(next.entry * 0.002, Math.abs(next.entry - next.stopLoss));
@@ -4275,31 +4501,31 @@ export function TradingForecastApp() {
           takeProfit: roundPx(next.side === "long" ? next.entry + tpDist : Math.max(next.entry * 0.0001, next.entry - tpDist)),
         };
       }
-      return { ...prev, [sym]: adjusted };
+      return { ...prev, [key]: adjusted };
     });
   }, []);
 
   const handleApplyRiskRR = useCallback((rr: number) => {
-    const sym = symbolRef.current;
+    const key = `${marketRef.current}|${symbolRef.current}`;
     const dp = Math.min(8, Math.max(0, precisionRef.current + 1));
     const roundPx = (v: number) => Number(v.toFixed(dp));
     setRiskPlans((prev) => {
-      const cur = prev[sym];
+      const cur = prev[key];
       if (!cur || !Number.isFinite(cur.entry) || cur.entry <= 0) return prev;
       const dist = Math.max(cur.entry * 0.001, Math.abs(cur.entry - cur.stopLoss));
       const tp = cur.side === "long" ? cur.entry + dist * rr : Math.max(cur.entry * 0.0001, cur.entry - dist * rr);
-      return { ...prev, [sym]: { ...cur, takeProfit: roundPx(tp) } };
+      return { ...prev, [key]: { ...cur, takeProfit: roundPx(tp) } };
     });
   }, []);
 
   const handleResetRiskPlan = useCallback(() => {
     const candles = dataRef.current?.candles;
     if (!candles || candles.length === 0) return;
-    const sym = symbolRef.current;
+    const key = `${marketRef.current}|${symbolRef.current}`;
     setRiskPlans((prev) => {
-      const side = prev[sym]?.side ?? "long";
+      const side = prev[key]?.side ?? "long";
       const seeded = seedDefaultRiskPlan(candles, precisionRef.current, side);
-      return seeded ? { ...prev, [sym]: seeded } : prev;
+      return seeded ? { ...prev, [key]: seeded } : prev;
     });
   }, []);
 
@@ -4898,7 +5124,7 @@ export function TradingForecastApp() {
                             </button>
                             <b>{item.coin}/USDT</b>
                           </span>
-                          <span className="mono">{item.lastPrice}</span>
+                          <span className="mono">{formatChartPrice(item.lastPrice, calcPricePrecision([item.lastPrice]).precision)}</span>
                           <span className={`mono ${item.priceChangePercent >= 0 ? "pos" : "neg"}`}>
                             {item.priceChangePercent >= 0 ? "+" : ""}{item.priceChangePercent.toFixed(2)}%
                           </span>
@@ -5342,7 +5568,15 @@ export function TradingForecastApp() {
             type="button"
             className={`ind-pill${showFibo ? " is-on" : ""}`}
             aria-pressed={showFibo}
-            onClick={() => setShowFibo((v) => !v)}
+            onClick={() =>
+              setShowFibo((v) => {
+                if (v) {
+                  setFiboDrawMode("idle");
+                  setFiboDraftA(null);
+                }
+                return !v;
+              })
+            }
             title={t("tg.fiboTitle")}
           >
             <span className="ind-sw sw-fibo" aria-hidden="true" />
@@ -5505,6 +5739,7 @@ export function TradingForecastApp() {
                 showVolume={showVolume}
                 showEma921={showEma921}
                 showLrc={showLrc}
+                lrcSetting={lrcSetting}
                 symbolOptions={symbolOptions}
                 livePrices={livePriceMap}
                 onSelectSlot={handleSelectSlot}

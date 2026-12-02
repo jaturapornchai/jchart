@@ -175,3 +175,103 @@ test("indicators: detectBreakouts identifies breakout/breakdown with strong volu
   assert.equal(res.signals[1].strong, false);
   assert.equal(res.signals[1].label, "BD");
 });
+
+test("indicators: calcLinRegChannel returns signed pearsonR (positive uptrend, negative downtrend, zero flat)", () => {
+  const upCandles: Candle[] = Array.from({ length: 25 }, (_, i) => ({
+    time: 1_700_000_000 + i * 3600,
+    open: 100 + i * 2,
+    high: 101 + i * 2,
+    low: 99 + i * 2,
+    close: 100 + i * 2 + (i % 2 === 0 ? 0.2 : -0.2),
+    volume: 100,
+  }));
+  const upLrc = calcLinRegChannel(upCandles, 20);
+  assert.ok(upLrc);
+  assert.ok(upLrc.pearsonR > 0.9, `expected positive pearsonR on uptrend, got ${upLrc.pearsonR}`);
+  assert.ok(Math.abs(upLrc.r2 - upLrc.pearsonR * upLrc.pearsonR) < 1e-12);
+
+  const downCandles: Candle[] = Array.from({ length: 25 }, (_, i) => ({
+    time: 1_700_000_000 + i * 3600,
+    open: 200 - i * 2,
+    high: 201 - i * 2,
+    low: 199 - i * 2,
+    close: 200 - i * 2 + (i % 2 === 0 ? 0.2 : -0.2),
+    volume: 100,
+  }));
+  const dnLrc = calcLinRegChannel(downCandles, 20);
+  assert.ok(dnLrc);
+  assert.ok(dnLrc.pearsonR < -0.9, `expected negative pearsonR on downtrend, got ${dnLrc.pearsonR}`);
+  assert.ok(Math.abs(dnLrc.r2 - dnLrc.pearsonR * dnLrc.pearsonR) < 1e-12);
+
+  const flatCandles: Candle[] = Array.from({ length: 25 }, (_, i) => ({
+    time: 1_700_000_000 + i * 3600,
+    open: 100,
+    high: 101,
+    low: 99,
+    close: 100,
+    volume: 100,
+  }));
+  const flatLrc = calcLinRegChannel(flatCandles, 20);
+  assert.ok(flatLrc);
+  assert.equal(flatLrc.pearsonR, 0);
+  assert.equal(flatLrc.r2, 0);
+});
+
+test("indicators: detectBreakouts strictly enforces minGap even after 1-bar dip below resistance", () => {
+  const candles: Candle[] = Array.from({ length: 35 }, (_, i) => ({
+    time: 1_700_000_000 + i * 3600,
+    open: 100,
+    high: 102,
+    low: 98,
+    close: 100,
+    volume: 1000,
+  }));
+  candles[20] = { ...candles[20], close: 103, high: 103.5, volume: 1500 }; // Breakout #1
+  candles[21] = { ...candles[21], close: 101, high: 103.5, low: 99 };    // Chop 1 bar inside range (prevWasBo=false)
+  candles[22] = { ...candles[22], close: 104, high: 104.5, volume: 1500 }; // Only 2 bars after #1 -> must be suppressed
+  candles[26] = { ...candles[26], close: 106, high: 106.5, volume: 1800 }; // Exactly minGap=6 after #1 -> triggers
+
+  const res = detectBreakouts(candles, { lookback: 20, minGap: 6, strongVolRatio: 1.5 });
+  const boIndices = res.signals.filter((s) => s.kind === "breakout").map((s) => s.index);
+  assert.deepEqual(boIndices, [20, 26]);
+});
+
+test("indicators: Round 2 NaN/zero-volume/null takerBuy safety", () => {
+  // calcSma recovers from leading NaN and does not suffer 1e16 subtraction drift
+  const smaNan = calcSma([NaN, 10, 20, 30, 40], 2);
+  assert.deepEqual(smaNan, [null, null, 15, 25, 35]);
+  const smaDrift = calcSma([1e16, 1, 1, 1, 1], 2);
+  assert.equal(smaDrift[4], 1);
+
+  // calcRsi rejects NaN inputs cleanly rather than injecting zero-change bars
+  const rsiNan = calcRsi([100, 102, 104, NaN, 106, 108, 110, 112], 3);
+  assert.equal(rsiNan[3], null);
+  assert.equal(rsiNan[4], null);
+
+  // Zero-volume candle must never emit strong BO+
+  const zeroVolBars: Candle[] = Array.from({ length: 12 }, (_, i) => ({
+    time: 1_700_000_000 + i * 3600,
+    open: 100,
+    high: i === 10 ? 108 : 102,
+    low: 98,
+    close: i === 10 ? 107 : 100,
+    volume: 0,
+  }));
+  const zvBo = detectBreakouts(zeroVolBars, { lookback: 5, minGap: 6, strongVolRatio: 1 });
+  assert.ok(zvBo.signals.length >= 1);
+  assert.equal(zvBo.signals[0].strong, false);
+  assert.equal(zvBo.signals[0].label, "BO");
+
+  // parseBinanceKlines keeps missing/null/empty takerBuyVolume as undefined instead of 0
+  const parsed = parseBinanceKlines([
+    [1700000000000, "100", "110", "95", "108", "1000", 1700003599999, "105000", 50, null, "0", "0"],
+    [1700003600000, "108", "112", "105", "110", "500", 1700007199999, "55000", 25, "", "0", "0"],
+  ]);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].takerBuyVolume, undefined);
+  assert.equal(parsed[1].takerBuyVolume, undefined);
+
+  // NaN params never crash formatChartPrice or calcLinRegChannel
+  assert.equal(formatChartPrice(1500, NaN), "1,500.00");
+  assert.equal(calcLinRegChannel(zeroVolBars, NaN), null);
+});

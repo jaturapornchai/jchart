@@ -90,16 +90,18 @@ export function resolveFiboLookback(setting: FiboLookbackSetting, interval: Klin
 export function detectAutoFiboAnchor(candles: readonly Candle[], lookback = 120): FiboAnchor | null {
   const n = candles.length;
   if (n < 5) return null;
-  const win = Math.max(5, Math.min(n, Math.trunc(lookback)));
+  const safeLookback = Number.isFinite(lookback) ? lookback : 120;
+  const win = Math.max(5, Math.min(n, Math.trunc(safeLookback)));
   const startIdx = n - win;
 
-  let hiIdx = startIdx;
-  let loIdx = startIdx;
-  let hi = candles[startIdx].high;
-  let lo = candles[startIdx].low;
+  let hiIdx = -1;
+  let loIdx = -1;
+  let hi = -Infinity;
+  let lo = Infinity;
 
-  for (let i = startIdx + 1; i < n; i++) {
+  for (let i = startIdx; i < n; i++) {
     const c = candles[i];
+    if (!Number.isFinite(c.high) || !Number.isFinite(c.low) || c.high < c.low) continue;
     if (c.high >= hi) {
       hi = c.high;
       hiIdx = i;
@@ -110,8 +112,20 @@ export function detectAutoFiboAnchor(candles: readonly Candle[], lookback = 120)
     }
   }
 
-  if (!Number.isFinite(hi) || !Number.isFinite(lo) || hi <= lo || hiIdx === loIdx) {
+  if (hiIdx < 0 || loIdx < 0 || !Number.isFinite(hi) || !Number.isFinite(lo) || hi <= lo) {
     return null;
+  }
+
+  if (hiIdx === loIdx) {
+    const bar = candles[hiIdx];
+    const isBullBar = bar.close >= bar.open;
+    return {
+      startTime: bar.time,
+      startPrice: isBullBar ? lo : hi,
+      endTime: bar.time,
+      endPrice: isBullBar ? hi : lo,
+      mode: "auto",
+    };
   }
 
   if (loIdx < hiIdx) {

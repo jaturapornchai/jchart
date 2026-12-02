@@ -200,3 +200,31 @@ test("clickhouse: 7-col takerBuyVolume candles, market allowlist, ALPHA symbols,
   assert.equal(alpha.isSqueeze, true); // (1.03 - 1.00) / 1.00 * 100 = 3.0% <= 3.8%
   assert.equal(btc.isSqueeze, false); // (63000 - 58000) / 58000 * 100 = 8.62% > 3.8%
 });
+
+test("clickhouse: Round 2 parseBeforeTs UInt32 guard, flat hold advice, and Alpha tb24h=0 fallback", () => {
+  // Reject > UInt32 max (e.g. millisecond timestamps) with NaN so API returns 400
+  assert.ok(Number.isNaN(parseBeforeTs("1796000000000")));
+  assert.equal(parseBeforeTs("4294967295"), 4294967295);
+
+  // Completely flat coin scores 0 ("hold"), not +20 ("buy")
+  const flatAdvice = computeTickerAdvice({
+    lastPrice: 100,
+    change1hPct: 0,
+    change4hPct: 0,
+    change24hPct: 0,
+    buyRatioPct: 50,
+    sma24h: 100,
+    prevHi23h: 105,
+    prevLo23h: 95,
+  });
+  assert.equal(flatAdvice.adviceScore, 0);
+  assert.equal(flatAdvice.adviceCode, "hold");
+
+  // tb_24h = 0 (missing taker buy data on Alpha) falls back to 50% neutral instead of 0% sell penalty
+  const alphaZeroTb = parseClickHouseSymbolBases([
+    ["ALPHA_999USDT", "1.0", "1.0", "1.0", "1.0", "1.02", "0.98", "1.02", "0.98", "1.0", "5000000", "0", "1000"],
+  ]);
+  assert.equal(alphaZeroTb.length, 1);
+  assert.equal(alphaZeroTb[0].ticker.buyRatioPct, 50);
+  assert.equal(alphaZeroTb[0].ticker.adviceCode, "hold");
+});

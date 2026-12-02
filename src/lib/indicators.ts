@@ -145,6 +145,7 @@ export function parseBinanceKlines(raw: unknown): Candle[] {
   const byTime = new Map<number, Candle>();
   for (const row of raw) {
     if (!Array.isArray(row) || row.length < 6) continue;
+    if (row[0] === null || row[5] === null || String(row[5]).trim() === "") continue;
     const tMs = typeof row[0] === "number" ? row[0] : Number(row[0]);
     const open = Number(row[1]);
     const high = Number(row[2]);
@@ -164,7 +165,7 @@ export function parseBinanceKlines(raw: unknown): Candle[] {
     }
     const time = Math.floor(tMs / 1000);
     const candle: Candle = { time, open, high, low, close, volume };
-    if (row.length >= 10) {
+    if (row.length >= 10 && row[9] !== null && row[9] !== undefined && String(row[9]).trim() !== "") {
       const tb = Number(row[9]);
       if (Number.isFinite(tb) && tb >= 0) {
         candle.takerBuyVolume = tb;
@@ -179,13 +180,21 @@ export function parseBinanceKlines(raw: unknown): Candle[] {
 export function calcSma(values: readonly number[], period: number): (number | null)[] {
   const n = values.length;
   const out: (number | null)[] = new Array(n).fill(null);
+  if (!Number.isFinite(period)) return out;
   const p = Math.trunc(period);
   if (p < 1 || n < p) return out;
-  let sum = 0;
-  for (let i = 0; i < n; i++) {
-    sum += values[i];
-    if (i >= p) sum -= values[i - p];
-    if (i >= p - 1) out[i] = sum / p;
+  for (let i = p - 1; i < n; i++) {
+    let sum = 0;
+    let valid = true;
+    for (let j = i - p + 1; j <= i; j++) {
+      const v = values[j];
+      if (!Number.isFinite(v)) {
+        valid = false;
+        break;
+      }
+      sum += v;
+    }
+    if (valid) out[i] = sum / p;
   }
   return out;
 }
@@ -194,14 +203,19 @@ export function calcSma(values: readonly number[], period: number): (number | nu
 export function calcEma(values: readonly number[], period: number): (number | null)[] {
   const n = values.length;
   const out: (number | null)[] = new Array(n).fill(null);
+  if (!Number.isFinite(period)) return out;
   const p = Math.trunc(period);
   if (p < 1 || n < p) return out;
   let sum = 0;
-  for (let i = 0; i < p; i++) sum += values[i];
+  for (let i = 0; i < p; i++) {
+    if (!Number.isFinite(values[i])) return out;
+    sum += values[i];
+  }
   let ema = sum / p;
   out[p - 1] = ema;
   const k = 2 / (p + 1);
   for (let i = p; i < n; i++) {
+    if (!Number.isFinite(values[i])) return out;
     ema = values[i] * k + ema * (1 - k);
     out[i] = ema;
   }
@@ -212,21 +226,49 @@ export function calcEma(values: readonly number[], period: number): (number | nu
 export function calcRsi(values: readonly number[], period = 14): (number | null)[] {
   const n = values.length;
   const out: (number | null)[] = new Array(n).fill(null);
+  if (!Number.isFinite(period)) return out;
   const p = Math.trunc(period);
   if (p < 1 || n <= p) return out;
-  let gainSum = 0;
-  let lossSum = 0;
-  for (let i = 1; i <= p; i++) {
-    const d = values[i] - values[i - 1];
-    if (d > 0) gainSum += d;
-    else if (d < 0) lossSum -= d;
-  }
-  let avgGain = gainSum / p;
-  let avgLoss = lossSum / p;
   const toRsi = (g: number, l: number) => (l === 0 ? (g === 0 ? 50 : 100) : 100 - 100 / (1 + g / l));
-  out[p] = toRsi(avgGain, avgLoss);
-  for (let i = p + 1; i < n; i++) {
-    const d = values[i] - values[i - 1];
+
+  let seeded = false;
+  let avgGain = 0;
+  let avgLoss = 0;
+
+  for (let i = p; i < n; i++) {
+    if (!seeded) {
+      let gainSum = 0;
+      let lossSum = 0;
+      let validSeed = Number.isFinite(values[i - p]);
+      if (validSeed) {
+        for (let j = i - p + 1; j <= i; j++) {
+          const prev = values[j - 1];
+          const cur = values[j];
+          if (!Number.isFinite(cur) || !Number.isFinite(prev)) {
+            validSeed = false;
+            break;
+          }
+          const d = cur - prev;
+          if (d > 0) gainSum += d;
+          else if (d < 0) lossSum -= d;
+        }
+      }
+      if (validSeed) {
+        avgGain = gainSum / p;
+        avgLoss = lossSum / p;
+        out[i] = toRsi(avgGain, avgLoss);
+        seeded = true;
+      }
+      continue;
+    }
+
+    const cur = values[i];
+    const prev = values[i - 1];
+    if (!Number.isFinite(cur) || !Number.isFinite(prev)) {
+      seeded = false;
+      continue;
+    }
+    const d = cur - prev;
     const g = d > 0 ? d : 0;
     const l = d < 0 ? -d : 0;
     avgGain = (avgGain * (p - 1) + g) / p;
@@ -240,6 +282,7 @@ export function calcRsi(values: readonly number[], period = 14): (number | null)
 export function calcAtr(candles: readonly Candle[], period = 14): (number | null)[] {
   const n = candles.length;
   const out: (number | null)[] = new Array(n).fill(null);
+  if (!Number.isFinite(period)) return out;
   const p = Math.trunc(period);
   if (p < 1 || n < p) return out;
 
@@ -408,6 +451,7 @@ export function calcLinRegChannel(
   upperMult = 2.0,
   lowerMult = 2.0,
 ): LinRegChannel | null {
+  if (!Number.isFinite(length)) return null;
   const L = Math.trunc(length);
   if (L <= 1 || candles.length < L) return null;
   const endIndex = candles.length - 1;
@@ -419,6 +463,7 @@ export function calcLinRegChannel(
   let sumXY = 0;
   for (let i = 0; i < L; i++) {
     const val = candles[endIndex - i].close;
+    if (!Number.isFinite(val)) return null;
     const per = i + 1;
     sumX += per;
     sumY += val;
@@ -450,7 +495,10 @@ export function calcLinRegChannel(
     valLine += slope;
   }
   const stdDev = Math.sqrt(stdAcc / periods);
-  const pearsonR = dsxx <= 0 || dsyy <= 0 ? 0 : dsxy / Math.sqrt(dsxx * dsyy);
+  const rawMag = dsxx <= 0 || dsyy <= 0 ? 0 : Math.min(1, Math.max(-1, dsxy / Math.sqrt(dsxx * dsyy)));
+  // slope is computed backwards in time (j = 0 at endIndex, j = L-1 at startIndex),
+  // so slope < 0 means an uptrend (positive time-vs-price correlation) and slope > 0 means a downtrend.
+  const pearsonR = slope === 0 ? 0 : slope < 0 ? Math.abs(rawMag) : -Math.abs(rawMag);
   const endMid = intercept;
   const startMid = intercept + slope * periods;
 
@@ -511,7 +559,7 @@ export function calcPricePrecision(prices: readonly number[]): { precision: numb
 /** Format chart price with adaptive grouping (commas for >= 1000) and exact decimal places. */
 export function formatChartPrice(v: number | null | undefined, precision: number): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return "-";
-  const p = Math.min(8, Math.max(0, Math.trunc(precision)));
+  const p = Number.isFinite(precision) ? Math.min(8, Math.max(0, Math.trunc(precision))) : 2;
   if (Math.abs(v) >= 1000) {
     return v.toLocaleString("en-US", { minimumFractionDigits: p, maximumFractionDigits: p });
   }
@@ -622,25 +670,37 @@ export function detectBreakouts(candles: readonly Candle[], opts: BreakoutOption
     let prevHigh = -Infinity;
     let prevLow = Infinity;
     let volSum = 0;
+    let hasFiniteRange = true;
     for (let j = i - lookback; j < i; j++) {
       const c = candles[j];
+      if (!Number.isFinite(c.high) || !Number.isFinite(c.low) || c.high < c.low) {
+        hasFiniteRange = false;
+        break;
+      }
       if (c.high > prevHigh) prevHigh = c.high;
       if (c.low < prevLow) prevLow = c.low;
-      volSum += c.volume;
+      if (Number.isFinite(c.volume) && c.volume > 0) volSum += c.volume;
+    }
+
+    const cur = candles[i];
+    if (!hasFiniteRange || !Number.isFinite(prevHigh) || !Number.isFinite(prevLow) || !Number.isFinite(cur.close)) {
+      prevWasBo = false;
+      prevWasBd = false;
+      continue;
     }
 
     upper[i] = prevHigh;
     lower[i] = prevLow;
 
-    const cur = candles[i];
     const avgVol = volSum / lookback;
-    const volRatio = avgVol > 0 ? cur.volume / avgVol : 1;
-    const strong = volRatio >= strongVolRatio;
+    const curVol = Number.isFinite(cur.volume) && cur.volume > 0 ? cur.volume : 0;
+    const volRatio = avgVol > 0 ? curVol / avgVol : 0;
+    const strong = curVol > 0 && avgVol > 0 && volRatio >= strongVolRatio;
 
     const isBo = cur.close > prevHigh;
     const isBd = cur.close < prevLow;
 
-    if (isBo && (!prevWasBo || i - lastBoIdx >= minGap)) {
+    if (isBo && !prevWasBo && i - lastBoIdx >= minGap) {
       signals.push({
         kind: "breakout",
         index: i,
@@ -653,7 +713,7 @@ export function detectBreakouts(candles: readonly Candle[], opts: BreakoutOption
         labelTh: strong ? "ทะลุแนวต้านแรง (วอลุ่มสูง)" : "ทะลุแนวต้าน",
       });
       lastBoIdx = i;
-    } else if (isBd && (!prevWasBd || i - lastBdIdx >= minGap)) {
+    } else if (isBd && !prevWasBd && i - lastBdIdx >= minGap) {
       signals.push({
         kind: "breakdown",
         index: i,

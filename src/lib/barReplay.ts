@@ -24,7 +24,9 @@ export function calcReplayVisibleRange(
   prevIdx: number | null,
   nextIdx: number,
 ): LogicalRangeLike | null {
-  if (!prevRange || !Number.isFinite(prevRange.from) || !Number.isFinite(prevRange.to)) return null;
+  if (!prevRange || !Number.isFinite(prevRange.from) || !Number.isFinite(prevRange.to) || !Number.isFinite(nextIdx)) {
+    return null;
+  }
   const span = Math.max(20, prevRange.to - prevRange.from);
   const rightPad = Math.max(6, Math.min(16, Math.round(span * 0.14)));
   const frame = (): LogicalRangeLike => ({ from: nextIdx + rightPad - span, to: nextIdx + rightPad });
@@ -33,7 +35,11 @@ export function calcReplayVisibleRange(
     return prevRange;
   }
   const delta = nextIdx - prevIdx;
+  if (delta === 0) {
+    return prevRange;
+  }
   if (delta > 0 && delta <= 3) {
+    if (nextIdx < prevRange.from + 4) return frame();
     const nextTo = Math.max(prevRange.to + delta, nextIdx + rightPad);
     return { from: nextTo - span, to: nextTo };
   }
@@ -159,7 +165,10 @@ function computePositionPnlScaled(
 }
 
 export function createInitialReplayPaper(initialBalanceUsd = 10_000): ReplayPaperState {
-  const valid = Number.isFinite(initialBalanceUsd) && initialBalanceUsd > 0 ? initialBalanceUsd : 10_000;
+  const valid =
+    Number.isFinite(initialBalanceUsd) && initialBalanceUsd > 0 && toScaled(initialBalanceUsd, USD_DECIMALS) > 0n
+      ? initialBalanceUsd
+      : 10_000;
   const cleanBalance = fromScaled(toScaled(valid, USD_DECIMALS), USD_DECIMALS);
   return {
     initialBalanceUsd: cleanBalance,
@@ -175,7 +184,9 @@ export function closeReplayPosition(
   time: number,
 ): ReplayPaperState {
   if (!state.position) return state;
-  if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(time)) return state;
+  if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(time) || toScaled(price, PRICE_DECIMALS) <= 0n) {
+    return state;
+  }
 
   const pos = state.position;
   const { pnlScaled, pnlPctScaled } = computePositionPnlScaled(pos, price);
@@ -183,6 +194,12 @@ export function closeReplayPosition(
   const marginScaled = toScaled(pos.marginUsd, USD_DECIMALS);
   const settledScaled = balScaled + marginScaled + pnlScaled;
   const clampedBalance = settledScaled < 0n ? 0n : settledScaled;
+  // Conservation invariant: realized loss cannot exceed total equity (bal + margin)
+  const effectivePnlScaled = settledScaled < 0n ? -(balScaled + marginScaled) : pnlScaled;
+  const effectivePctScaled =
+    settledScaled < 0n && marginScaled > 0n
+      ? divRoundHalfUp(effectivePnlScaled * 100n * PCT_SCALE, marginScaled)
+      : pnlPctScaled;
 
   const trade: ReplayTrade = {
     id: `rp-${state.trades.length + 1}-${pos.entryTime}-${time}`,
@@ -193,8 +210,8 @@ export function closeReplayPosition(
     exitTime: time,
     marginUsd: pos.marginUsd,
     leverage: pos.leverage,
-    pnlUsd: fromScaled(pnlScaled, USD_DECIMALS),
-    pnlPct: fromScaled(pnlPctScaled, PCT_DECIMALS),
+    pnlUsd: fromScaled(effectivePnlScaled, USD_DECIMALS),
+    pnlPct: fromScaled(effectivePctScaled, PCT_DECIMALS),
   };
 
   return {
@@ -222,13 +239,34 @@ export function openReplayPosition(
     return state;
   }
 
-  // Settle any open position before checking available balance for the new order.
+  const priceScaled = toScaled(price, PRICE_DECIMALS);
+  const marginScaled = toScaled(marginUsd, USD_DECIMALS);
+  const levScaled = toScaled(leverage, LEV_DECIMALS);
+  if (priceScaled <= 0n || marginScaled <= 0n || levScaled <= 0n) {
+    return state;
+  }
+
+  // Atomic check before settling any existing position so an unaffordable flip never destroys the open trade.
+  if (state.position) {
+    const { pnlScaled } = computePositionPnlScaled(state.position, price);
+    const balScaled = toScaled(state.balanceUsd, USD_DECIMALS);
+    const lockedScaled = toScaled(state.position.marginUsd, USD_DECIMALS);
+    const projectedAvailScaled = balScaled + lockedScaled + pnlScaled;
+    if (projectedAvailScaled <= 0n || marginScaled > projectedAvailScaled) {
+      return state;
+    }
+  } else {
+    const availScaled = toScaled(state.balanceUsd, USD_DECIMALS);
+    if (availScaled <= 0n || marginScaled > availScaled) {
+      return state;
+    }
+  }
+
   const settled = state.position ? closeReplayPosition(state, price, time) : state;
 
   const availScaled = toScaled(settled.balanceUsd, USD_DECIMALS);
-  const marginScaled = toScaled(marginUsd, USD_DECIMALS);
-  if (availScaled <= 0n || marginScaled <= 0n || marginScaled > availScaled) {
-    return settled;
+  if (availScaled <= 0n || marginScaled > availScaled) {
+    return state;
   }
 
   const nextBalanceScaled = availScaled - marginScaled;

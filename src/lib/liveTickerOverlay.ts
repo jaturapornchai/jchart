@@ -196,14 +196,17 @@ export function patchSymbolWithHybridLive(
   const change4hPct = base.open4h > 0 ? ((px - base.open4h) / base.open4h) * 100 : 0;
 
   let hi = px;
-  if (base.high24h > hi) hi = base.high24h;
-  if (live24h && live24h.highPrice > hi) hi = live24h.highPrice;
-
   let lo = px;
-  if (base.low24h > 0 && base.low24h < lo) lo = base.low24h;
-  if (live24h && live24h.lowPrice > 0 && live24h.lowPrice < lo) lo = live24h.lowPrice;
+  if (live24h && live24h.highPrice > 0 && live24h.lowPrice > 0) {
+    if (live24h.highPrice > hi) hi = live24h.highPrice;
+    if (live24h.lowPrice < lo) lo = live24h.lowPrice;
+  } else {
+    if (base.high24h > hi) hi = base.high24h;
+    if (base.low24h > 0 && base.low24h < lo) lo = base.low24h;
+  }
 
   const range24hPct = lo > 0 && hi >= lo ? ((hi - lo) / lo) * 100 : base.ticker.range24hPct;
+  const isSqueeze = range24hPct > 0 && range24hPct <= 3.8;
   const quoteVolume = live24h && live24h.quoteVolume > 0 ? live24h.quoteVolume : base.ticker.quoteVolume;
   const tradeCount24h = live24h && live24h.tradeCount > 0 ? live24h.tradeCount : base.ticker.tradeCount24h;
 
@@ -224,6 +227,7 @@ export function patchSymbolWithHybridLive(
     priceChangePercent,
     change1hPct,
     range24hPct,
+    isSqueeze,
     quoteVolume,
     tradeCount24h,
     ...advice,
@@ -289,14 +293,18 @@ function buildLiveSnapshot(ticks: Map<string, LivePriceTick>, updatedAt: number)
   };
 }
 
-/** Return the shared in-memory live price snapshot without network I/O. */
+/** Return the shared in-memory live price snapshot without network I/O (null if expired past stale TTL). */
 export function getCachedLiveTickerSnapshot(): LiveTickerSnapshot | null {
-  return globalLiveStore.__jcLiveTickerSnapshot ?? null;
+  const snap = globalLiveStore.__jcLiveTickerSnapshot ?? null;
+  if (!snap || Date.now() - snap.updatedAt > LIVE_TICKER_STALE_TTL_MS) return null;
+  return snap;
 }
 
-/** Return the shared in-memory live 24h rolling stats snapshot without network I/O. */
+/** Return the shared in-memory live 24h rolling stats snapshot without network I/O (null if expired past stale TTL). */
 export function getCachedLive24hSnapshot(): Live24hSnapshot | null {
-  return globalLiveStore.__jcLive24hSnapshot ?? null;
+  const snap = globalLiveStore.__jcLive24hSnapshot ?? null;
+  if (!snap || Date.now() - snap.updatedAt > LIVE_24H_STALE_TTL_MS) return null;
+  return snap;
 }
 
 /** Refresh live futures price ticks with single-flight coalescing across all concurrent callers. */
@@ -313,16 +321,16 @@ export async function refreshLiveTickers(): Promise<LiveTickerSnapshot | null> {
         cache: "no-store",
         signal: AbortSignal.timeout(4_000),
       });
-      if (!res.ok) return globalLiveStore.__jcLiveTickerSnapshot ?? null;
+      if (!res.ok) return getCachedLiveTickerSnapshot();
       const raw: unknown = await res.json();
       const now = Date.now();
       const ticks = parseLiveTickerPayload(raw, now);
-      if (ticks.size === 0) return globalLiveStore.__jcLiveTickerSnapshot ?? null;
+      if (ticks.size === 0) return getCachedLiveTickerSnapshot();
       const snap = buildLiveSnapshot(ticks, now);
       globalLiveStore.__jcLiveTickerSnapshot = snap;
       return snap;
     } catch {
-      return globalLiveStore.__jcLiveTickerSnapshot ?? null;
+      return getCachedLiveTickerSnapshot();
     }
   })();
 
@@ -348,16 +356,16 @@ export async function refreshLive24hStats(): Promise<Live24hSnapshot | null> {
         cache: "no-store",
         signal: AbortSignal.timeout(4_500),
       });
-      if (!res.ok) return globalLiveStore.__jcLive24hSnapshot ?? null;
+      if (!res.ok) return getCachedLive24hSnapshot();
       const raw: unknown = await res.json();
       const now = Date.now();
       const stats = parseLive24hPayload(raw, now);
-      if (stats.size === 0) return globalLiveStore.__jcLive24hSnapshot ?? null;
+      if (stats.size === 0) return getCachedLive24hSnapshot();
       const snap: Live24hSnapshot = { updatedAt: now, stats };
       globalLiveStore.__jcLive24hSnapshot = snap;
       return snap;
     } catch {
-      return globalLiveStore.__jcLive24hSnapshot ?? null;
+      return getCachedLive24hSnapshot();
     }
   })();
 
@@ -404,9 +412,10 @@ export async function getLive24hSnapshot(opts: { force?: boolean } = {}): Promis
 /** Read current cached live tick for a symbol and trigger background refresh if stale. */
 export function getLivePriceForSymbol(symbol: string): LivePriceTick | null {
   if (!isLiveOverlayEnabled()) return null;
-  const cached = globalLiveStore.__jcLiveTickerSnapshot ?? null;
-  if (!cached || Date.now() - cached.updatedAt >= LIVE_TICKER_FRESH_TTL_MS) {
+  const raw = globalLiveStore.__jcLiveTickerSnapshot ?? null;
+  if (!raw || Date.now() - raw.updatedAt >= LIVE_TICKER_FRESH_TTL_MS) {
     void refreshLiveTickers().catch(() => {});
   }
-  return cached?.ticks.get(symbol) ?? null;
+  const valid = getCachedLiveTickerSnapshot();
+  return valid?.ticks.get(symbol) ?? null;
 }

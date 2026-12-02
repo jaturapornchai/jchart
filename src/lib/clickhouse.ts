@@ -66,7 +66,7 @@ export function parseBeforeTs(raw: string | null | undefined): number | null {
   const s = raw.trim();
   if (!/^\d+$/.test(s)) return Number.NaN;
   const n = Number.parseInt(s, 10);
-  if (!Number.isSafeInteger(n) || n <= 0) return Number.NaN;
+  if (!Number.isSafeInteger(n) || n <= 0 || n > 4_294_967_295) return Number.NaN;
   return n;
 }
 
@@ -223,33 +223,38 @@ export function buildSymbols24hSql(database: string, market: MarketType = "um_fu
       symbol,
       toString(argMax(c15, open_time)) AS last_px,
       toString(argMin(o15, open_time)) AS open_24h,
-      toString(argMinIf(o15, open_time, open_time >= now() - INTERVAL 1 HOUR)) AS open_1h,
-      toString(argMinIf(o15, open_time, open_time >= now() - INTERVAL 4 HOUR)) AS open_4h,
+      toString(argMinIf(o15, open_time, open_time >= max_t - INTERVAL 1 HOUR)) AS open_1h,
+      toString(argMinIf(o15, open_time, open_time >= max_t - INTERVAL 4 HOUR)) AS open_4h,
       toString(max(h15)) AS high_24h,
       toString(min(l15)) AS low_24h,
-      toString(maxIf(h15, open_time < now() - INTERVAL 1 HOUR)) AS prev_hi_23h,
-      toString(minIf(l15, open_time < now() - INTERVAL 1 HOUR)) AS prev_lo_23h,
+      toString(maxIf(h15, open_time < max_t - INTERVAL 1 HOUR)) AS prev_hi_23h,
+      toString(minIf(l15, open_time < max_t - INTERVAL 1 HOUR)) AS prev_lo_23h,
       toString(avg(c15)) AS sma_24h,
       toString(sum(qv15)) AS qv_24h,
       toString(sum(tb15)) AS tb_24h,
       toString(sum(tc15)) AS tc_24h
     FROM (
       SELECT
-        symbol,
-        open_time,
-        argMax(open, ingested_at) AS o15,
-        argMax(high, ingested_at) AS h15,
-        argMax(low, ingested_at) AS l15,
-        argMax(close, ingested_at) AS c15,
-        coalesce(argMax(quote_volume, ingested_at), 0) AS qv15,
-        coalesce(argMax(taker_buy_quote_volume, ingested_at), 0) AS tb15,
-        coalesce(argMax(trade_count, ingested_at), 0) AS tc15
-      FROM ${db}.ohlcv
-      WHERE market = '${safeMarket}'
-        AND interval = '15m'
-        AND open_time >= now() - INTERVAL 24 HOUR
-        AND endsWith(symbol, 'USDT')
-      GROUP BY symbol, open_time
+        *,
+        max(open_time) OVER (PARTITION BY symbol) AS max_t
+      FROM (
+        SELECT
+          symbol,
+          open_time,
+          argMax(open, ingested_at) AS o15,
+          argMax(high, ingested_at) AS h15,
+          argMax(low, ingested_at) AS l15,
+          argMax(close, ingested_at) AS c15,
+          coalesce(argMax(quote_volume, ingested_at), 0) AS qv15,
+          coalesce(argMax(taker_buy_quote_volume, ingested_at), 0) AS tb15,
+          coalesce(argMax(trade_count, ingested_at), 0) AS tc15
+        FROM ${db}.ohlcv
+        WHERE market = '${safeMarket}'
+          AND interval = '15m'
+          AND open_time >= now() - INTERVAL 24 HOUR
+          AND endsWith(symbol, 'USDT')
+        GROUP BY symbol, open_time
+      )
     )
     GROUP BY symbol
     HAVING toFloat64(qv_24h) > 0 AND toFloat64(last_px) > 0 AND toFloat64(open_24h) > 0
@@ -276,10 +281,10 @@ export function computeTickerAdvice(input: TickerAdviceInput): TickerAdvice {
   const reasons: string[] = [];
 
   if (input.sma24h > 0) {
-    if (input.lastPrice >= input.sma24h) {
+    if (input.lastPrice > input.sma24h) {
       score += 20;
       reasons.push("ราคาเหนือเฉลี่ย 24h");
-    } else {
+    } else if (input.lastPrice < input.sma24h) {
       score -= 20;
       reasons.push("ราคาต่ำกว่าเฉลี่ย 24h");
     }
@@ -449,7 +454,7 @@ export function parseClickHouseSymbolBases(rows: readonly (readonly string[])[])
         ? ((safeHi24 - safeLo24) / safeLo24) * 100
         : 0;
     const buyRatioPct =
-      (is13 || is9) && Number.isFinite(tb24h) && quoteVolume > 0
+      (is13 || is9) && Number.isFinite(tb24h) && tb24h > 0 && quoteVolume > 0
         ? Math.min(100, Math.max(0, (tb24h / quoteVolume) * 100))
         : 50;
     const tradeCount24h = Number.isFinite(tc24h) && tc24h >= 0 ? tc24h : 0;

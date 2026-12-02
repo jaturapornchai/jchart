@@ -276,3 +276,93 @@ test("evaluateAlerts: triggers above/below once without double-triggering", () =
   assert.equal(pass2.triggered.length, 0);
   assert.equal(pass2.alerts[0].triggeredAt, 5000);
 });
+
+test("calcRiskPlan: keeps high-leverage (>=200x) liquidation price strictly on losing side of entry", () => {
+  for (const lev of [200, 250, 500]) {
+    const longPlan = calcRiskPlan({
+      side: "long",
+      entry: 100,
+      stopLoss: 99.9,
+      takeProfit: 100.5,
+      leverage: lev,
+      marginUsd: 100,
+    });
+    assert.equal(longPlan.valid, true);
+    assert.ok(longPlan.estLiqPrice > 0 && longPlan.estLiqPrice < 100, `expected long ${lev}x liq < 100, got ${longPlan.estLiqPrice}`);
+
+    const shortPlan = calcRiskPlan({
+      side: "short",
+      entry: 100,
+      stopLoss: 100.1,
+      takeProfit: 99.5,
+      leverage: lev,
+      marginUsd: 100,
+    });
+    assert.equal(shortPlan.valid, true);
+    assert.ok(shortPlan.estLiqPrice > 100, `expected short ${lev}x liq > 100, got ${shortPlan.estLiqPrice}`);
+  }
+});
+
+test("calcCvdSeries: suppresses tiny floating-point / zero-volume noise divergences", () => {
+  const noisyLow = (idx: number, low: number, deltaVol: number, bullBias: boolean): CvdCandle => {
+    const vol = 1000;
+    const buyVol = bullBias ? vol * 0.5 + deltaVol : vol * 0.5 - deltaVol;
+    return makeCandle(idx, 100, 105, low, 100, vol, buyVol);
+  };
+  const candles: CvdCandle[] = [
+    noisyLow(0, 100, 0, true),
+    noisyLow(1, 98, 0, true),
+    noisyLow(2, 95, 0, true),
+    noisyLow(3, 93, 0, true),
+    noisyLow(4, 90, 0, true),     // Pivot Low 1
+    noisyLow(5, 96, 1e-10, true), // Tiny sub-threshold positive delta
+    noisyLow(6, 98, 0, true),
+    noisyLow(7, 97, 0, true),
+    noisyLow(8, 94, 0, true),
+    noisyLow(9, 91, 0, true),
+    noisyLow(10, 89, 0, true),
+    noisyLow(11, 86, 1e-10, true), // Pivot Low 2: lower low, cvd diff ~2e-10 << 50
+    noisyLow(12, 91, 0, true),
+    noisyLow(13, 95, 0, true),
+    noisyLow(14, 97, 0, true),
+  ];
+  const res = calcCvdSeries(candles, { pivotLeft: 3, pivotRight: 3, minBars: 4 });
+  assert.equal(res.divergences.length, 0);
+});
+
+test("cryptoIndicators: Round 2 ultra-small liq, liqBeforeSl, Alpha takerBuy fallback, VPVR 2-step & NaN safety, alert guard", () => {
+  // 1. Ultra-small price 4e-9 preserves estLiqPrice < entry and avoids levD=0n crash
+  const tiny = calcRiskPlan({ side: "long", entry: 4e-9, stopLoss: 3.8e-9, takeProfit: 4.6e-9, leverage: 5, marginUsd: 100 });
+  assert.equal(tiny.valid, true);
+  assert.ok(tiny.estLiqPrice > 0 && tiny.estLiqPrice < 4e-9, `expected <4e-9, got ${tiny.estLiqPrice}`);
+
+  const tinyLev = calcRiskPlan({ side: "long", entry: 100, stopLoss: 90, takeProfit: 120, leverage: 1e-13, marginUsd: 100 });
+  assert.equal(tinyLev.valid, false);
+
+  const slPastLiq = calcRiskPlan({ side: "long", entry: 100, stopLoss: 80, takeProfit: 140, leverage: 20, marginUsd: 100 });
+  assert.equal(slPastLiq.valid, true);
+  assert.equal(slPastLiq.liqBeforeSl, true);
+
+  // 2. All-zero takerBuyVolume (Alpha market pattern) falls back to candle-body pressure instead of 100% sell
+  const alphaBars = Array.from({ length: 8 }, (_, i) => makeCandle(i, 100 + i, 102 + i, 99 + i, 101.5 + i, 1000, 0));
+  const alphaCvd = calcCvdSeries(alphaBars);
+  assert.ok(alphaCvd.points[alphaCvd.points.length - 1].cvd > 0);
+  const alphaVp = calcVolumeProfile(alphaBars, { bins: NaN, valueAreaPct: 0.7 });
+  assert.ok(alphaVp.bins.length >= 4);
+  assert.ok(alphaVp.bins.some((b) => b.buyVol > b.sellVol));
+
+  // 3. Zero-volume profile centers POC at range midpoint
+  const zvVp = calcVolumeProfile([makeCandle(0, 100, 110, 90, 105, 0), makeCandle(1, 105, 110, 90, 100, 0)]);
+  assert.equal(zvVp.pocPrice, 100);
+  assert.equal(zvVp.maxVol, 0);
+
+  // 4. Alerts reject non-positive / Infinity targetPrice
+  const alRes = evaluateAlerts(
+    [
+      { id: "bad1", symbol: "BTCUSDT", targetPrice: -10, condition: "above", note: "", createdAt: 1, triggeredAt: null },
+      { id: "bad2", symbol: "BTCUSDT", targetPrice: Infinity, condition: "below", note: "", createdAt: 1, triggeredAt: null },
+    ],
+    { BTCUSDT: 50000 },
+  );
+  assert.equal(alRes.triggered.length, 0);
+});

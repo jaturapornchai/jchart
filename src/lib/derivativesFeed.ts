@@ -199,57 +199,59 @@ export function parseOpenInterestPayload(raw: unknown): number | null {
   return Number.isFinite(oi) && oi >= 0 ? oi : null;
 }
 
-/** Parse hourly open-interest history rows into chronologically ascending points. */
+/** Parse hourly open-interest history rows into chronologically ascending, deduplicated points. */
 export function parseOpenInterestHistPayload(raw: unknown): OiHistPoint[] {
   if (!Array.isArray(raw)) return [];
-  const out: OiHistPoint[] = [];
+  const byTs = new Map<number, OiHistPoint>();
   for (const row of raw) {
     if (!row || typeof row !== "object") continue;
     const rec = row as Record<string, unknown>;
+    if (rec.sumOpenInterest === null || rec.sumOpenInterest === undefined || String(rec.sumOpenInterest).trim() === "") continue;
     const sumOpenInterest = Number(rec.sumOpenInterest);
-    const sumOpenInterestValue = Number(rec.sumOpenInterestValue);
+    const sumOpenInterestValue =
+      rec.sumOpenInterestValue === null || rec.sumOpenInterestValue === undefined || String(rec.sumOpenInterestValue).trim() === ""
+        ? 0
+        : Number(rec.sumOpenInterestValue);
     const ts = Number(rec.timestamp);
-    if (!Number.isFinite(sumOpenInterest) || sumOpenInterest <= 0) continue;
-    out.push({
-      timestampMs: Number.isFinite(ts) && ts > 0 ? Math.trunc(ts) : 0,
+    if (!Number.isFinite(sumOpenInterest) || sumOpenInterest <= 0 || !Number.isFinite(ts) || ts <= 0) continue;
+    const timestampMs = Math.trunc(ts);
+    byTs.set(timestampMs, {
+      timestampMs,
       sumOpenInterest,
       sumOpenInterestValue:
         Number.isFinite(sumOpenInterestValue) && sumOpenInterestValue > 0 ? sumOpenInterestValue : 0,
     });
   }
-  if (out.length > 1 && out[0].timestampMs > 0 && out[out.length - 1].timestampMs > 0) {
-    out.sort((a, b) => a.timestampMs - b.timestampMs);
-  }
-  return out;
+  return Array.from(byTs.values()).sort((a, b) => a.timestampMs - b.timestampMs);
 }
 
-/** Parse long/short account or top-trader position ratio history rows. */
+/** Parse long/short account or top-trader position ratio history rows (sorted ascending, deduped). */
 export function parseLongShortRatioPayload(raw: unknown): LongShortPoint[] {
   if (!Array.isArray(raw)) return [];
-  const out: LongShortPoint[] = [];
+  const hasScalar = (v: unknown) => v !== null && v !== undefined && String(v).trim() !== "";
+  const byTs = new Map<number, LongShortPoint>();
   for (const row of raw) {
     if (!row || typeof row !== "object") continue;
     const rec = row as Record<string, unknown>;
-    const ratio = Number(rec.longShortRatio);
-    const longAcc = Number(rec.longAccount);
-    const shortAcc = Number(rec.shortAccount);
+    const ratio = hasScalar(rec.longShortRatio) ? Number(rec.longShortRatio) : Number.NaN;
+    const longAcc = hasScalar(rec.longAccount) ? Number(rec.longAccount) : Number.NaN;
+    const shortAcc = hasScalar(rec.shortAccount) ? Number(rec.shortAccount) : Number.NaN;
     const ts = Number(rec.timestamp);
+    if (!Number.isFinite(ts) || ts <= 0) continue;
     if (!Number.isFinite(ratio) && (!Number.isFinite(longAcc) || !Number.isFinite(shortAcc))) {
       continue;
     }
     const longPct = Number.isFinite(longAcc) && longAcc >= 0 ? longAcc * 100 : 0;
     const shortPct = Number.isFinite(shortAcc) && shortAcc >= 0 ? shortAcc * 100 : 0;
-    out.push({
-      timestampMs: Number.isFinite(ts) && ts > 0 ? Math.trunc(ts) : 0,
+    const timestampMs = Math.trunc(ts);
+    byTs.set(timestampMs, {
+      timestampMs,
       longPct,
       shortPct,
       ratio: Number.isFinite(ratio) && ratio >= 0 ? ratio : 0,
     });
   }
-  if (out.length > 1 && out[0].timestampMs > 0 && out[out.length - 1].timestampMs > 0) {
-    out.sort((a, b) => a.timestampMs - b.timestampMs);
-  }
-  return out;
+  return Array.from(byTs.values()).sort((a, b) => a.timestampMs - b.timestampMs);
 }
 
 /**
@@ -316,11 +318,15 @@ export function computeOiMetrics(
   if (hist.length >= 2) {
     const cur = hist[hist.length - 1];
     const prev1h = hist[hist.length - 2];
-    if (prev1h.sumOpenInterest > 0) {
+    const hasTs1h = cur.timestampMs > 0 && prev1h.timestampMs > 0;
+    const dt1h = cur.timestampMs - prev1h.timestampMs;
+    const validSpan1h = !hasTs1h || (dt1h >= 30 * 60_000 && dt1h <= 2 * 3600_000);
+    if (validSpan1h && prev1h.sumOpenInterest > 0) {
       oiChange1hPct = ((cur.sumOpenInterest - prev1h.sumOpenInterest) / prev1h.sumOpenInterest) * 100;
     }
     if (
-      (derivedPrice1hPct === null || !Number.isFinite(derivedPrice1hPct))
+      validSpan1h
+      && (derivedPrice1hPct === null || !Number.isFinite(derivedPrice1hPct))
       && cur.sumOpenInterestValue > 0
       && prev1h.sumOpenInterestValue > 0
       && cur.sumOpenInterest > 0
@@ -335,10 +341,28 @@ export function computeOiMetrics(
   }
 
   let oiChange24hPct: number | null = null;
-  if (hist.length >= 24) {
+  if (hist.length >= 25) {
     const cur = hist[hist.length - 1];
-    const anchor24h = hist[0];
-    if (anchor24h.sumOpenInterest > 0) {
+    let anchor24h: OiHistPoint | null = hist[hist.length - 25];
+    if (cur.timestampMs > 0) {
+      const targetTs = cur.timestampMs - 24 * 3600_000;
+      let bestDist = Infinity;
+      let bestPt: OiHistPoint | null = null;
+      for (let i = 0; i < hist.length - 1; i++) {
+        const pt = hist[i];
+        if (pt.timestampMs <= 0) continue;
+        const dt = cur.timestampMs - pt.timestampMs;
+        if (dt >= 22 * 3600_000 && dt <= 26 * 3600_000) {
+          const dist = Math.abs(pt.timestampMs - targetTs);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestPt = pt;
+          }
+        }
+      }
+      anchor24h = bestPt;
+    }
+    if (anchor24h && anchor24h.sumOpenInterest > 0) {
       oiChange24hPct = ((cur.sumOpenInterest - anchor24h.sumOpenInterest) / anchor24h.sumOpenInterest) * 100;
     }
   }
@@ -416,6 +440,20 @@ export function computeMarketRegime(
   const btcUnderSma200 = sma200 !== null && dc[dc.length - 1] < sma200;
 
   if (hc.length === 0) {
+    if (btcUnderSma200) {
+      return {
+        btcUp1h: false,
+        btcAboveSma20,
+        btcUnderSma200: true,
+        breadthPct,
+        upCount,
+        totalCount,
+        regimeCode: "caution",
+        labelTh: `BTC ปิดรายวันต่ำกว่า SMA200 (ตลาดบวก ${Math.round(breadth * 100)}%) — พักเปิด SHORT ใหม่`,
+        allowLong: false,
+        allowShort: false,
+      };
+    }
     return {
       btcUp1h: false,
       btcAboveSma20,
@@ -735,6 +773,8 @@ export async function getSymbolDerivativesWithTier(
   try {
     return { data: await job, tier: opts.force ? "BYPASS" : "ORIGIN" };
   } finally {
-    inflightMap.delete(symbol);
+    if (inflightMap.get(symbol) === job) {
+      inflightMap.delete(symbol);
+    }
   }
 }

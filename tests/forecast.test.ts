@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildForecastResult, runWalkForwardBacktest } from "../src/lib/forecast.ts";
+import { ForecastLruCache } from "../src/lib/forecastCache.ts";
 import { INTERVAL_SECONDS, type Candle } from "../src/lib/indicators.ts";
 
 function makeCandles(closes: number[], intervalSec = 3600, start = 1_700_000_000): Candle[] {
@@ -114,4 +115,52 @@ test("forecast: supports custom lrcLength (20 and 200) cleanly", () => {
   const m200 = fc200.models.find((m) => m.key === "lrc");
   assert.ok(m200 && m200.detailTh.includes("L=200"));
   assert.ok(fc200.backtest && fc200.backtest.sampleCount > 0);
+});
+
+test("forecastCache: isolates cached forecasts cleanly across markets", () => {
+  const cache = new ForecastLruCache(16);
+  const futCloses = Array.from({ length: 80 }, (_, i) => 100 * Math.exp(0.002 * i));
+  const spotCloses = Array.from({ length: 80 }, (_, i) => 200 * Math.exp(-0.002 * i));
+  const futCandles = makeCandles(futCloses, INTERVAL_SECONDS["1h"]);
+  const spotCandles = makeCandles(spotCloses, INTERVAL_SECONDS["1h"]);
+
+  const fut1 = cache.getOrCompute("BTCUSDT", "1h", futCandles, 24, 50, "um_futures");
+  assert.equal(fut1.cache, "COMPUTED");
+  assert.equal(fut1.forecast?.direction, "BULLISH");
+
+  const spot1 = cache.getOrCompute("BTCUSDT", "1h", spotCandles, 24, 50, "spot");
+  assert.equal(spot1.cache, "COMPUTED");
+  assert.equal(spot1.forecast?.direction, "BEARISH");
+
+  // Same closed/last candle timestamp & price collision across markets must still stay isolated
+  const sameCandles = makeCandles(futCloses, INTERVAL_SECONDS["1h"]);
+  const alpha1 = cache.getOrCompute("BTCUSDT", "1h", sameCandles, 24, 50, "alpha");
+  assert.equal(alpha1.cache, "COMPUTED");
+
+  const fut2 = cache.getOrCompute("BTCUSDT", "1h", futCandles, 24, 50, "um_futures");
+  assert.equal(fut2.cache, "HIT");
+  assert.equal(fut2.forecast?.direction, "BULLISH");
+});
+
+test("forecast: flat zero-ATR candles do not trigger 10x band discontinuity or -5 skill penalty", () => {
+  // Strictly flat candles (ATR === 0) vs tiny 0.02% candles should both yield finite non-exploded bands
+  const flatCloses = Array.from({ length: 200 }, () => 100);
+  const flatBars: Candle[] = flatCloses.map((c, i) => ({
+    time: 1_700_000_000 + i * 3600,
+    open: c,
+    high: c,
+    low: c,
+    close: c,
+    volume: 100,
+  }));
+  const flatFc = buildForecastResult(flatBars, "1h", 12);
+  assert.ok(flatFc);
+  assert.equal(flatFc.direction, "NEUTRAL");
+  assert.ok(flatFc.points.every((p) => Number.isFinite(p.median) && Number.isFinite(p.p10) && Number.isFinite(p.p90)));
+  // With atrPct === 0 falling back to clamped 0.001 instead of 0.01, total 12-bar band width at 100 stays tight (< 2 USD)
+  assert.ok(flatFc.upperP90 - flatFc.lowerP10 < 2, `expected tight band on flat series, got ${flatFc.upperP90 - flatFc.lowerP10}`);
+  // Reject non-positive closes cleanly
+  const badBars = flatBars.slice();
+  badBars[10] = { ...badBars[10], close: 0 };
+  assert.equal(buildForecastResult(badBars, "1h", 12), null);
 });

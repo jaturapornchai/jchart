@@ -199,3 +199,59 @@ test("derivativesFeed: computeMarketRegime covers bull_strong, bull, caution, an
   assert.equal(bear.allowShort, true);
   assert.equal(bear.breadthPct, 20);
 });
+
+test("derivativesFeed: computeOiMetrics anchors 24h change to length-25 when >25 hourly points exist", () => {
+  // 30 hourly points: indices 0..4 = 500 OI (older than 24h), indices 5..28 = 1000 OI, index 29 = 1150 OI
+  const histRaw = Array.from({ length: 30 }, (_, i) => ({
+    timestamp: 1796000000000 + i * 3600_000,
+    sumOpenInterest: i < 5 ? "500" : i === 29 ? "1150" : "1000",
+    sumOpenInterestValue: i < 5 ? "25000000" : i === 29 ? "57500000" : "50000000",
+  }));
+  const hist = parseOpenInterestHistPayload(histRaw);
+  assert.equal(hist.length, 30);
+
+  const metrics = computeOiMetrics(hist, 1150, 50000, 1.0);
+  // 24h anchor is hist[5] (1000) -> +15%, NOT hist[0] (500 -> +130%)
+  assert.ok(Math.abs((metrics.oiChange24hPct ?? 0) - 15) < 1e-9, `expected +15%, got ${metrics.oiChange24hPct}`);
+});
+
+test("derivativesFeed: Round 2 unsorted timestamps, null L/S coercion, gap guard, and SMA200 caution when hc empty", () => {
+  // Unsorted timestamps with invalid ts=0 row get cleaned & sorted ascending
+  const oi = parseOpenInterestHistPayload([
+    { timestamp: 0, sumOpenInterest: "100" },
+    { timestamp: 1796007200000, sumOpenInterest: "300", sumOpenInterestValue: "3000" },
+    { timestamp: 1796003600000, sumOpenInterest: "200", sumOpenInterestValue: "2000" },
+  ]);
+  assert.deepEqual(
+    oi.map((p) => [p.timestampMs, p.sumOpenInterest]),
+    [
+      [1796003600000, 200],
+      [1796007200000, 300],
+    ],
+  );
+  // Null/empty L/S ratios are skipped instead of coerced to 0%
+  const ls = parseLongShortRatioPayload([
+    { timestamp: 1796000000000, longShortRatio: null, longAccount: null, shortAccount: null },
+  ]);
+  assert.equal(ls.length, 0);
+
+  // 6h-gap OI does not report a 1H change; 24 rows (23h) do not report a 24H change
+  const gapped = computeOiMetrics(
+    [
+      { timestampMs: 1796000000000, sumOpenInterest: 1000, sumOpenInterestValue: 1000000 },
+      { timestampMs: 1796021600000, sumOpenInterest: 1500, sumOpenInterestValue: 1500000 },
+    ],
+    null,
+    null,
+    null,
+  );
+  assert.equal(gapped.oiChange1hPct, null);
+  assert.equal(gapped.oiChange24hPct, null);
+
+  // Empty 1H closes with BTC < daily SMA200 still blocks SHORTs
+  const underSma200 = [...Array.from({ length: 199 }, () => 100000), 50000];
+  const reg = computeMarketRegime([], underSma200, [{ priceChangePercent: -2 }]);
+  assert.equal(reg.btcUnderSma200, true);
+  assert.equal(reg.regimeCode, "caution");
+  assert.equal(reg.allowShort, false);
+});

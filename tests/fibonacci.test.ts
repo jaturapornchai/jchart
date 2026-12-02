@@ -162,3 +162,46 @@ test("fibonacci: buildFiboBands builds non-overlapping bands with golden pocket 
     assert.ok(band.topPrice > band.bottomPrice);
   }
 });
+
+test("fibonacci: detectAutoFiboAnchor falls back to candle direction when highest high and lowest low share one engulfing bar", () => {
+  const bullSpike: Candle[] = [
+    { time: 1796000000, open: 120, high: 130, low: 110, close: 122, volume: 100 },
+    { time: 1796003600, open: 122, high: 135, low: 112, close: 125, volume: 100 },
+    { time: 1796007200, open: 102, high: 200, low: 90, close: 195, volume: 500 }, // single bullish bar holds both Hi & Lo
+    { time: 1796010800, open: 170, high: 185, low: 150, close: 165, volume: 120 },
+    { time: 1796014400, open: 165, high: 175, low: 155, close: 168, volume: 110 },
+  ];
+  const bullAnchor = detectAutoFiboAnchor(bullSpike, 10);
+  assert.ok(bullAnchor);
+  assert.equal(bullAnchor.startPrice, 90);
+  assert.equal(bullAnchor.endPrice, 200);
+
+  const bearSpike: Candle[] = [
+    { time: 1796000000, open: 120, high: 130, low: 110, close: 122, volume: 100 },
+    { time: 1796003600, open: 122, high: 135, low: 112, close: 125, volume: 100 },
+    { time: 1796007200, open: 195, high: 200, low: 90, close: 100, volume: 500 }, // single bearish bar holds both Hi & Lo
+    { time: 1796010800, open: 115, high: 135, low: 105, close: 120, volume: 120 },
+    { time: 1796014400, open: 120, high: 132, low: 108, close: 125, volume: 110 },
+  ];
+  const bearAnchor = detectAutoFiboAnchor(bearSpike, 10);
+  assert.ok(bearAnchor);
+  assert.equal(bearAnchor.startPrice, 200);
+  assert.equal(bearAnchor.endPrice, 90);
+});
+
+test("fibonacci: detectAutoFiboAnchor ignores NaN bars and NaN lookback", () => {
+  const withNanStart: Candle[] = [
+    { time: 1796000000, open: 100, high: NaN, low: NaN, close: 100, volume: 100 },
+    { time: 1796003600, open: 100, high: 120, low: 95, close: 115, volume: 100 },
+    { time: 1796007200, open: 115, high: 140, low: 110, close: 135, volume: 100 },
+    { time: 1796010800, open: 135, high: 160, low: 130, close: 155, volume: 100 },
+    { time: 1796014400, open: 155, high: 170, low: 150, close: 165, volume: 100 },
+  ];
+  const anchor = detectAutoFiboAnchor(withNanStart, 10);
+  assert.ok(anchor);
+  assert.equal(anchor.startPrice, 95);
+  assert.equal(anchor.endPrice, 170);
+
+  const nanLookback = detectAutoFiboAnchor(withNanStart, NaN);
+  assert.ok(nanLookback);
+});

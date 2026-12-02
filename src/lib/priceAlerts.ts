@@ -28,7 +28,12 @@ function sanitizeAlert(raw: unknown): PriceAlert | null {
   const obj = raw as Record<string, unknown>;
   const id = typeof obj.id === "string" && obj.id.trim() ? obj.id.trim() : null;
   const symbol = typeof obj.symbol === "string" && obj.symbol.trim() ? obj.symbol.trim().toUpperCase() : null;
-  const targetPrice = typeof obj.targetPrice === "number" ? obj.targetPrice : Number(obj.targetPrice);
+  const targetPrice =
+    typeof obj.targetPrice === "number"
+      ? obj.targetPrice
+      : typeof obj.targetPrice === "string" && obj.targetPrice.trim() !== ""
+        ? Number(obj.targetPrice)
+        : Number.NaN;
   const condition = obj.condition === "above" || obj.condition === "below" ? obj.condition : null;
   const createdAt = typeof obj.createdAt === "number" && Number.isFinite(obj.createdAt) ? obj.createdAt : Date.now();
   const triggeredAt =
@@ -149,7 +154,7 @@ export function evaluateAlerts(
 
   for (let i = 0; i < alerts.length; i++) {
     const alert = alerts[i];
-    if (alert.triggeredAt !== null) {
+    if (alert.triggeredAt !== null || !Number.isFinite(alert.targetPrice) || alert.targetPrice <= 0) {
       nextAlerts[i] = alert;
       continue;
     }

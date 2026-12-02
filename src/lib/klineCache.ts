@@ -77,6 +77,7 @@ export class KlineLruCache {
     const ttl = getKlineCacheTtl(interval, hasBefore);
 
     const exact = this.map.get(key);
+    let staleExact: CacheEntry | null = null;
     if (exact) {
       const ageMs = Math.max(0, now - exact.storedAt);
       if (ageMs <= ttl.freshMs) {
@@ -90,16 +91,10 @@ export class KlineLruCache {
         };
       }
       if (ageMs <= ttl.staleMs) {
-        this.touch(exact);
-        this.staleHits++;
-        return {
-          status: "STALE",
-          candles: exact.candles,
-          hasMore: exact.hasMore,
-          ageSec: Math.round(ageMs / 1000),
-        };
+        staleExact = exact;
+      } else {
+        this.map.delete(key);
       }
-      this.map.delete(key);
     }
 
     // Sub-slice fast-path: if a larger fresh `latest` entry is already cached for this market+symbol+interval
@@ -125,6 +120,17 @@ export class KlineLruCache {
           ageSec: Math.round(Math.max(0, now - best.storedAt) / 1000),
         };
       }
+    }
+
+    if (staleExact) {
+      this.touch(staleExact);
+      this.staleHits++;
+      return {
+        status: "STALE",
+        candles: staleExact.candles,
+        hasMore: staleExact.hasMore,
+        ageSec: Math.round(Math.max(0, now - staleExact.storedAt) / 1000),
+      };
     }
 
     this.misses++;

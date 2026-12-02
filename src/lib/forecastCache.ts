@@ -6,7 +6,7 @@ import {
   type ForecastResult,
 } from "./forecast.ts";
 import { getSharedRedisCache } from "./redisCache.ts";
-import { LRC_LENGTH_OPTIONS, resolveLrcLength, type Candle, type KlineInterval, type LrcLengthSetting } from "./indicators.ts";
+import { LRC_LENGTH_OPTIONS, resolveLrcLength, type Candle, type KlineInterval, type LrcLengthSetting, type MarketType } from "./indicators.ts";
 
 interface ForecastEntry {
   key: string;
@@ -63,13 +63,14 @@ export class ForecastLruCache {
     candles: readonly Candle[],
     horizon: ForecastHorizon,
     lrcLength: number,
+    market: MarketType = "um_futures",
   ): { forecast: ForecastResult | null; cache: "HIT" | "COMPUTED" } {
     if (candles.length < 30) {
       return { forecast: null, cache: "COMPUTED" };
     }
     const last = candles[candles.length - 1];
     const closed = candles.length >= 2 ? candles[candles.length - 2] : last;
-    const fKey = `${symbol}|${interval}|${horizon}|${lrcLength}|${last.time}|${last.close}|${candles.length}`;
+    const fKey = `${market}|${symbol}|${interval}|${horizon}|${lrcLength}|${last.time}|${last.close}|${candles.length}`;
 
     const exact = this.forecastMap.get(fKey);
     if (exact) {
@@ -79,7 +80,7 @@ export class ForecastLruCache {
     }
 
     this.misses += 1;
-    const bKey = `${symbol}|${interval}|${horizon}|${lrcLength}|${closed.time}`;
+    const bKey = `${market}|${symbol}|${interval}|${horizon}|${lrcLength}|${closed.time}`;
     const btEntry = this.backtestMap.get(bKey);
     if (btEntry) {
       this.touchBacktest(btEntry);
@@ -108,14 +109,15 @@ export class ForecastLruCache {
     candles: readonly Candle[],
     horizon: ForecastHorizon,
     lrcLength: number,
+    market: MarketType = "um_futures",
   ): Promise<{ forecast: ForecastResult | null; cache: "HIT" | "COMPUTED"; tier: ForecastCacheTier }> {
     if (candles.length < 30) {
       return { forecast: null, cache: "COMPUTED", tier: "ORIGIN" };
     }
     const last = candles[candles.length - 1];
     const closed = candles.length >= 2 ? candles[candles.length - 2] : last;
-    const fKey = `${symbol}|${interval}|${horizon}|${lrcLength}|${last.time}|${last.close}|${candles.length}`;
-    const bKey = `${symbol}|${interval}|${horizon}|${lrcLength}|${closed.time}`;
+    const fKey = `${market}|${symbol}|${interval}|${horizon}|${lrcLength}|${last.time}|${last.close}|${candles.length}`;
+    const bKey = `${market}|${symbol}|${interval}|${horizon}|${lrcLength}|${closed.time}`;
 
     const exact = this.forecastMap.get(fKey);
     if (exact) {
@@ -125,7 +127,7 @@ export class ForecastLruCache {
     }
 
     const redis = getSharedRedisCache();
-    const redisForecast = await redis.getJson<ForecastResult>(`jc:fc:v1:${fKey}`);
+    const redisForecast = await redis.getJson<ForecastResult>(`jc:fc:v2:${fKey}`);
     if (redisForecast) {
       this.setForecast({ key: fKey, forecast: redisForecast });
       this.hits += 1;
@@ -137,7 +139,7 @@ export class ForecastLruCache {
     if (btEntry) {
       this.touchBacktest(btEntry);
     } else {
-      const redisBacktest = await redis.getJson<BacktestMetrics>(`jc:bt:v1:${bKey}`);
+      const redisBacktest = await redis.getJson<BacktestMetrics>(`jc:bt:v2:${bKey}`);
       if (redisBacktest) {
         btEntry = { key: bKey, metrics: redisBacktest };
         this.setBacktest(btEntry);
@@ -153,12 +155,12 @@ export class ForecastLruCache {
     if (forecast && !btEntry) {
       this.setBacktest({ key: bKey, metrics: forecast.backtest });
       if (forecast.backtest) {
-        void redis.setJson(`jc:bt:v1:${bKey}`, forecast.backtest, REDIS_BACKTEST_TTL_SEC).catch(() => {});
+        void redis.setJson(`jc:bt:v2:${bKey}`, forecast.backtest, REDIS_BACKTEST_TTL_SEC).catch(() => {});
       }
     }
     this.setForecast({ key: fKey, forecast });
     if (forecast) {
-      void redis.setJson(`jc:fc:v1:${fKey}`, forecast, REDIS_FORECAST_TTL_SEC).catch(() => {});
+      void redis.setJson(`jc:fc:v2:${fKey}`, forecast, REDIS_FORECAST_TTL_SEC).catch(() => {});
     }
     return { forecast, cache: "COMPUTED", tier: "ORIGIN" };
   }

@@ -166,3 +166,32 @@ test("barReplay: first apply (no prevIdx) keeps range if bar visible, else frame
   assert.deepEqual(calcReplayVisibleRange(keep, null, 99), { from: 99 + 14 - 100, to: 99 + 14 });
   assert.deepEqual(calcReplayVisibleRange(keep, null, 2), { from: 2 + 14 - 100, to: 2 + 14 });
 });
+
+test("barReplay: Round 2 bankruptcy conservation, atomic flip, underflow guards, and delta=0 viewport", () => {
+  // 1. Bankruptcy clamp preserves initialBalance + realizedPnl === equity
+  let bankrupt = createInitialReplayPaper(10_000);
+  bankrupt = openReplayPosition(bankrupt, "short", 100, 1000, 10_000, 10);
+  bankrupt = closeReplayPosition(bankrupt, 300, 2000);
+  const bStats = calcReplayStats(bankrupt, 300);
+  assert.equal(bStats.equityUsd, 0);
+  assert.equal(bStats.realizedPnlUsd, -10_000);
+  assert.equal(bankrupt.initialBalanceUsd + bStats.realizedPnlUsd, bStats.equityUsd);
+
+  // 2. Unaffordable flip keeps existing position untouched
+  let flip = createInitialReplayPaper(10_000);
+  flip = openReplayPosition(flip, "long", 100, 1000, 5_000, 1);
+  const failedFlip = openReplayPosition(flip, "short", 105, 2000, 20_000, 2);
+  assert.equal(failedFlip.trades.length, 0);
+  assert.equal(failedFlip.position?.side, "long");
+
+  // 3. Underflow price (1e-13) and huge leverage (1e20) rejected cleanly
+  const base = createInitialReplayPaper(10_000);
+  assert.equal(openReplayPosition(base, "long", 1e-13, 1000, 1000, 10).position, null);
+  assert.equal(openReplayPosition(base, "long", 100, 1000, 1000, 1e20).position, null);
+
+  // 4. delta === 0 keeps prevRange intact; off-screen delta=+1 re-frames
+  const rSame = calcReplayVisibleRange({ from: 20, to: 120 }, 80, 80);
+  assert.deepEqual(rSame, { from: 20, to: 120 });
+  const rOff = calcReplayVisibleRange({ from: 500, to: 600 }, 50, 51)!;
+  assert.ok(rOff.from <= 51 && rOff.to >= 51);
+});
