@@ -4047,6 +4047,8 @@ export function TradingForecastApp() {
     masterReplayCandlesRef.current = [];
     replayModeRef.current = "idle";
     prevReplayIdxRef.current = null;
+    hoverTimeRef.current = null;
+    hudUpdaterRef.current?.(null, null);
     setReplayPlaying(false);
     setReplayMode("idle");
     setReplayTotalBars(0);
@@ -4060,9 +4062,10 @@ export function TradingForecastApp() {
       });
     }
     if (master.length > 0) {
-      renderChartBundle(master, master.length, 0, false, symbolRef.current, intervalRef.current, marketRef.current);
+      renderChartBundle(master, master.length, 0, true, symbolRef.current, intervalRef.current, marketRef.current);
     }
-  }, [renderChartBundle]);
+    void fetchKlines(false, false);
+  }, [fetchKlines, renderChartBundle]);
 
   const commitReplayCut = useCallback((idx: number) => {
     const master = masterReplayCandlesRef.current;
@@ -4282,10 +4285,12 @@ export function TradingForecastApp() {
   useEffect(() => {
     if (replayModeRef.current === "idle") return;
     replayModeRef.current = "idle";
+    prevReplayIdxRef.current = null;
     masterReplayCandlesRef.current = [];
     setReplayPlaying(false);
     setReplayMode("idle");
     setReplayTotalBars(0);
+    setReplayPaper(createInitialReplayPaper(10_000));
     const r = refs.current;
     if (r) {
       r.replayOverlay.setState({ theme: themeRef.current, picking: false });

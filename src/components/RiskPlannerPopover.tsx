@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { formatChartPrice } from "@/lib/indicators";
-import type { RiskPlanReasonCode } from "@/lib/cryptoIndicators";
+import type { RiskPlanMetrics } from "@/lib/cryptoIndicators";
 import type { I18nKey } from "@/lib/i18n";
 import { useI18n } from "@/components/LanguageProvider";
 
@@ -27,18 +27,7 @@ export interface RiskPlanState {
   marginUsd: number;
 }
 
-export interface RiskPlanMetrics {
-  valid: boolean;
-  rr: number;
-  stopPct: number;
-  targetPct: number;
-  estLiqPrice: number;
-  estRiskUsd: number;
-  estRewardUsd: number;
-  roiTargetPct: number;
-  reasonCode?: RiskPlanReasonCode;
-  reasonTh?: string;
-}
+export type { RiskPlanMetrics };
 
 export interface RiskPlannerPopoverProps {
   plan: RiskPlanState;
@@ -335,6 +324,12 @@ export function RiskPlannerPopover({
       {!valid && (metrics.reasonCode || metrics.reasonTh) && (
         <div className="jc-risk-warn" role="alert">
           {metrics.reasonCode ? t(`rk.err.${metrics.reasonCode}` as I18nKey) : metrics.reasonTh}
+        </div>
+      )}
+
+      {valid && metrics.liqBeforeSl && (
+        <div className="jc-risk-warn" role="alert">
+          {t("rk.warn.liqBeforeSl")}
         </div>
       )}
 

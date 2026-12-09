@@ -275,3 +275,34 @@ test("indicators: Round 2 NaN/zero-volume/null takerBuy safety", () => {
   assert.equal(formatChartPrice(1500, NaN), "1,500.00");
   assert.equal(calcLinRegChannel(zeroVolBars, NaN), null);
 });
+
+test("indicators: Round 3 calcAtr NaN recovery, detectRsiDivergences NaN safety, and 999.999 comma rounding", () => {
+  // calcAtr recovers after a NaN candle without poisoning trailing bars
+  const atrCandles: Candle[] = Array.from({ length: 15 }, (_, i) => ({
+    time: 1_700_000_000 + i * 3600,
+    open: 100,
+    high: i === 4 ? NaN : 110,
+    low: i === 4 ? NaN : 90,
+    close: 100,
+    volume: 100,
+  }));
+  const atr = calcAtr(atrCandles, 3);
+  assert.equal(atr[4], null);
+  assert.equal(atr[5], null);
+  assert.equal(atr[6], null);
+  assert.equal(atr[7], 20); // re-seeded cleanly from bars 5, 6, 7
+
+  // detectRsiDivergences skips NaN prices/options cleanly
+  assert.deepEqual(
+    detectRsiDivergences(
+      atrCandles,
+      atrCandles.map(() => 50),
+      { pivotLeft: NaN, pivotRight: NaN },
+    ),
+    [],
+  );
+
+  // formatChartPrice(999.999, 2) applies comma grouping consistently with >= 1000
+  assert.equal(formatChartPrice(999.999, 2), "1,000.00");
+  assert.equal(formatChartPrice(999.994, 2), "999.99");
+});

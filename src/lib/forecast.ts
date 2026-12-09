@@ -488,7 +488,15 @@ function projectRegimeLog(
           : `สมดุล · RSI ${lastRsi.toFixed(0)}`;
 
   const mode =
-    lastRsi >= 70 ? "rsiHigh" : lastRsi <= 30 ? "rsiLow" : emaCrossUp && regimeDir > 0.0005 ? "bull" : emaCrossDn && regimeDir < -0.0005 ? "bear" : regimeDir > 0.0005 ? "bull" : regimeDir < -0.0005 ? "bear" : "flat";
+    lastRsi >= 70
+      ? "rsiHigh"
+      : lastRsi <= 30
+        ? "rsiLow"
+        : Math.abs(regimeDir) > 0.0005 && emaCrossUp
+          ? "bull"
+          : Math.abs(regimeDir) > 0.0005 && emaCrossDn
+            ? "bear"
+            : "flat";
   return { logPath, labelTh, mode, rsi: Math.round(lastRsi) };
 }
 

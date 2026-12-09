@@ -131,12 +131,13 @@ function formatHorizonDuration(interval: KlineInterval, bars: number, intlLocale
 
 function formatCompactPx(px: number, intlLocale: string): string {
   if (!Number.isFinite(px) || px <= 0) return "-";
-  if (px >= 1000) return px.toLocaleString(intlLocale, { maximumFractionDigits: 1 });
+  if (Math.round(px * 10) / 10 >= 1000) return px.toLocaleString(intlLocale, { maximumFractionDigits: 1 });
   if (px >= 100) return px.toFixed(2);
   if (px >= 1) return px.toFixed(3);
   if (px >= 0.01) return px.toFixed(4);
   if (px >= 0.0001) return px.toFixed(6);
-  return px.toFixed(7);
+  if (px >= 1e-6) return px.toFixed(8);
+  return px.toFixed(10);
 }
 
 export const ForecastBody = memo(function ForecastBody({

@@ -164,3 +164,14 @@ test("forecast: flat zero-ATR candles do not trigger 10x band discontinuity or -
   badBars[10] = { ...badBars[10], close: 0 };
   assert.equal(buildForecastResult(badBars, "1h", 12), null);
 });
+
+test("forecast: regime detail.mode matches actual EMA9 vs EMA21 cross during dead-cat bounce", () => {
+  // 60 flat bars @100 -> sharp 7-bar drop -> 3-bar bounce: EMA9 < EMA21 even though 3-bar slope is up
+  const bounceCloses = [...Array(60).fill(100), 97, 94, 91, 88, 85, 82, 79, 85.5, 92, 98.5];
+  const fc = buildForecastResult(makeCandles(bounceCloses), "1h", 12);
+  assert.ok(fc);
+  const regime = fc.models.find((m) => m.key === "regime");
+  assert.ok(regime && regime.detail?.kind === "regime");
+  assert.notEqual(regime.detail.mode, "bull");
+  assert.ok(regime.detail.mode === "bear" || regime.detail.mode === "flat");
+});

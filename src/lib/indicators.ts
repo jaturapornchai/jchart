@@ -286,24 +286,49 @@ export function calcAtr(candles: readonly Candle[], period = 14): (number | null
   const p = Math.trunc(period);
   if (p < 1 || n < p) return out;
 
-  const tr: number[] = new Array(n);
+  const tr: (number | null)[] = new Array(n).fill(null);
   for (let i = 0; i < n; i++) {
     const c = candles[i];
+    if (!Number.isFinite(c.high) || !Number.isFinite(c.low) || c.high < c.low) {
+      continue;
+    }
     if (i === 0) {
       tr[i] = c.high - c.low;
     } else {
       const prevClose = candles[i - 1].close;
+      if (!Number.isFinite(prevClose)) continue;
       tr[i] = Math.max(c.high - c.low, Math.abs(c.high - prevClose), Math.abs(c.low - prevClose));
     }
   }
 
-  let sum = 0;
-  for (let i = 0; i < p; i++) sum += tr[i];
-  let atr = sum / p;
-  out[p - 1] = atr;
+  let seeded = false;
+  let atr = 0;
+  for (let i = p - 1; i < n; i++) {
+    if (!seeded) {
+      let sum = 0;
+      let valid = true;
+      for (let j = i - p + 1; j <= i; j++) {
+        const v = tr[j];
+        if (v === null || !Number.isFinite(v)) {
+          valid = false;
+          break;
+        }
+        sum += v;
+      }
+      if (valid) {
+        atr = sum / p;
+        out[i] = atr;
+        seeded = true;
+      }
+      continue;
+    }
 
-  for (let i = p; i < n; i++) {
-    atr = (atr * (p - 1) + tr[i]) / p;
+    const curTr = tr[i];
+    if (curTr === null || !Number.isFinite(curTr)) {
+      seeded = false;
+      continue;
+    }
+    atr = (atr * (p - 1) + curTr) / p;
     out[i] = atr;
   }
   return out;
@@ -318,11 +343,17 @@ export function detectRsiDivergences(
   opts: RsiDivOptions = {},
 ): RsiDivergence[] {
   const n = Math.min(candles.length, rsi.length);
-  const lbL = Math.max(1, Math.trunc(opts.pivotLeft ?? 5));
-  const lbR = Math.max(1, Math.trunc(opts.pivotRight ?? 5));
-  const minBars = Math.max(1, Math.trunc(opts.minBars ?? 5));
-  const maxBars = Math.max(minBars, Math.trunc(opts.maxBars ?? 60));
-  const minRsiDiff = Math.max(0, opts.minRsiDiff ?? 1.5);
+  const rawLbL = opts.pivotLeft !== undefined && Number.isFinite(opts.pivotLeft) ? opts.pivotLeft : 5;
+  const rawLbR = opts.pivotRight !== undefined && Number.isFinite(opts.pivotRight) ? opts.pivotRight : 5;
+  const rawMinBars = opts.minBars !== undefined && Number.isFinite(opts.minBars) ? opts.minBars : 5;
+  const rawMaxBars = opts.maxBars !== undefined && Number.isFinite(opts.maxBars) ? opts.maxBars : 60;
+  const rawMinDiff = opts.minRsiDiff !== undefined && Number.isFinite(opts.minRsiDiff) ? opts.minRsiDiff : 1.5;
+
+  const lbL = Math.max(1, Math.trunc(rawLbL));
+  const lbR = Math.max(1, Math.trunc(rawLbR));
+  const minBars = Math.max(1, Math.trunc(rawMinBars));
+  const maxBars = Math.max(minBars, Math.trunc(rawMaxBars));
+  const minRsiDiff = Math.max(0, rawMinDiff);
   const includeHidden = opts.includeHidden !== false;
 
   if (n < lbL + lbR + minBars + 1) return [];
@@ -365,6 +396,7 @@ export function detectRsiDivergences(
     const r2 = rsi[p2]!;
     const px1 = candles[p1].low;
     const px2 = candles[p2].low;
+    if (!Number.isFinite(px1) || !Number.isFinite(px2)) continue;
 
     if (px2 < px1 && r2 - r1 >= minRsiDiff) {
       out.push({
@@ -406,6 +438,7 @@ export function detectRsiDivergences(
     const r2 = rsi[p2]!;
     const px1 = candles[p1].high;
     const px2 = candles[p2].high;
+    if (!Number.isFinite(px1) || !Number.isFinite(px2)) continue;
 
     if (px2 > px1 && r1 - r2 >= minRsiDiff) {
       out.push({
@@ -560,7 +593,9 @@ export function calcPricePrecision(prices: readonly number[]): { precision: numb
 export function formatChartPrice(v: number | null | undefined, precision: number): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return "-";
   const p = Number.isFinite(precision) ? Math.min(8, Math.max(0, Math.trunc(precision))) : 2;
-  if (Math.abs(v) >= 1000) {
+  const factor = 10 ** p;
+  const roundedAbs = Math.round(Math.abs(v) * factor) / factor;
+  if (roundedAbs >= 1000) {
     return v.toLocaleString("en-US", { minimumFractionDigits: p, maximumFractionDigits: p });
   }
   return v.toFixed(p);

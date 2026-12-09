@@ -269,10 +269,14 @@ function isOiSignalCode(code: string | null | undefined): code is "neutral" | "l
 }
 
 function oiSignalTone(signal: string | null | undefined, signalTh: string | null | undefined): string {
+  if (signal === "long_unwind") return "is-warn";
+  if (signal === "short_squeeze" || signal === "long_buildup") return "is-bull";
+  if (signal === "short_buildup") return "is-bear";
+  if (signal === "neutral") return "is-flat";
   const raw = `${signal ?? ""} ${signalTh ?? ""}`.toLowerCase();
+  if (raw.includes("unwind") || raw.includes("ปิด") || raw.includes("ลด")) return "is-warn";
   if (raw.includes("squeeze") || raw.includes("long") || raw.includes("แรงซื้อ")) return "is-bull";
   if (raw.includes("short") || raw.includes("กด") || raw.includes("ขาย")) return "is-bear";
-  if (raw.includes("ปิด") || raw.includes("ลด")) return "is-warn";
   return "is-flat";
 }
 
