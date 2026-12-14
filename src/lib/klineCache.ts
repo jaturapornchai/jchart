@@ -27,6 +27,8 @@ export function getKlineCacheTtl(interval: KlineInterval, hasBefore: boolean): K
     return { freshMs: 1_800_000, staleMs: 7_200_000 };
   }
   switch (interval) {
+    case "5m":
+      return { freshMs: 6_000, staleMs: 120_000 };
     case "15m":
       return { freshMs: 10_000, staleMs: 180_000 };
     case "1h":

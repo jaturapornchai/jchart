@@ -48,6 +48,7 @@ test("liveTickerOverlay: parseLiveTickerPayload & parseLive24hPayload keep valid
 });
 
 test("liveTickerOverlay: applyLivePriceToCandles overlays same bar, appends new bars, and ignores stale/gap ticks", () => {
+  assert.equal(intervalToSec("5m"), 300);
   assert.equal(intervalToSec("15m"), 900);
   assert.equal(intervalToSec("1h"), 3600);
   assert.equal(intervalToSec("4h"), 14400);

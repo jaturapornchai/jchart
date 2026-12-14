@@ -1,7 +1,7 @@
 // Pure TradingView indicator math, auto price-precision, and Binance klines validation/sanitization.
 // Chart coordinates use JS numbers (required by lightweight-charts Canvas).
 
-export const KLINE_INTERVALS = ["15m", "1h", "4h", "1d"] as const;
+export const KLINE_INTERVALS = ["5m", "15m", "1h", "4h", "1d"] as const;
 export type KlineInterval = (typeof KLINE_INTERVALS)[number];
 
 export const MARKET_TYPES = ["um_futures", "spot", "alpha"] as const;
@@ -20,6 +20,7 @@ export const LRC_LENGTH_OPTIONS = ["auto", 20, 50, 100, 150, 200, 300] as const;
 export type LrcLengthSetting = (typeof LRC_LENGTH_OPTIONS)[number];
 
 const AUTO_LRC_BY_TF: Record<KlineInterval, number> = {
+  "5m": 200,
   "15m": 200,
   "1h": 150,
   "4h": 200,
@@ -33,6 +34,7 @@ export function resolveLrcLength(setting: LrcLengthSetting, interval: KlineInter
 }
 
 export const INTERVAL_SECONDS: Record<KlineInterval, number> = {
+  "5m": 300,
   "15m": 900,
   "1h": 3600,
   "4h": 14400,

@@ -98,6 +98,7 @@ const GRID_PALETTE: Record<ThemeMode, GridPalette> = {
 };
 
 const TF_SHORT_LABELS: Record<KlineInterval, string> = {
+  "5m": "5m",
   "15m": "15m",
   "1h": "1H",
   "4h": "4H",

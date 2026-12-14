@@ -58,7 +58,7 @@ test("indicators: Wilder RSI(14) matches TradingView ta.rma smoothing", () => {
   assert.equal(calcRsi([5, 4, 3, 2, 1], 3)[3], 0);
 });
 
-test("indicators: precision, intervals (15m/1h/4h/1d), duration label, and klines sanitization", () => {
+test("indicators: precision, intervals (5m/15m/1h/4h/1d), duration label, and klines sanitization", () => {
   assert.deepEqual(calcPricePrecision([60570.8, 60657.1]), { precision: 2, minMove: 0.01 });
   assert.deepEqual(calcPricePrecision([0.004895, 0.004912]), { precision: 6, minMove: 0.000001 });
   assert.equal(formatChartPrice(60570.8, 2), "60,570.80");
@@ -70,14 +70,17 @@ test("indicators: precision, intervals (15m/1h/4h/1d), duration label, and kline
   assert.equal(coinFromSymbol("SOLUSDT"), "SOL");
 
   assert.equal(parseInterval(null), "1h");
-  assert.equal(parseInterval("5m"), null);
+  assert.equal(parseInterval("5m"), "5m");
   assert.equal(parseInterval("15m"), "15m");
   assert.equal(parseInterval("4H"), "4h");
   assert.equal(parseInterval("1d"), "1d");
   assert.equal(parseInterval("3m"), null);
 
+  assert.equal(INTERVAL_SECONDS["5m"], 300);
   assert.equal(INTERVAL_SECONDS["15m"], 900);
   assert.equal(INTERVAL_SECONDS["1h"], 3600);
+  assert.equal(formatHorizonDurationTh("5m", 6), "30 นาที");
+  assert.equal(formatHorizonDurationTh("5m", 12), "1 ชม.");
   assert.equal(formatHorizonDurationTh("15m", 24), "6 ชม.");
   assert.equal(formatHorizonDurationTh("1h", 24), "24 ชม.");
   assert.equal(formatHorizonDurationTh("1d", 12), "12 วัน");
@@ -135,6 +138,7 @@ test("indicators: detectRsiDivergences and calcLinRegChannel", () => {
   assert.ok(chLin !== null);
   assert.ok(Math.abs(chLin.r2 - 1.0) < 1e-9);
 
+  assert.equal(resolveLrcLength("auto", "5m"), 200);
   assert.equal(resolveLrcLength("auto", "15m"), 200);
   assert.equal(resolveLrcLength("auto", "1h"), 150);
   assert.equal(resolveLrcLength("auto", "4h"), 200);

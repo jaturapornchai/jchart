@@ -113,6 +113,8 @@ export async function queryClickHouseTsv(
 export function calcLookbackDays(interval: KlineInterval, limit: number): number {
   const lim = Math.max(1, Math.trunc(limit));
   switch (interval) {
+    case "5m":
+      return Math.ceil((lim * 5) / 1440) + 3;
     case "15m":
       return Math.ceil((lim * 15) / 1440) + 5;
     case "1h":
@@ -146,7 +148,7 @@ export function buildOhlcvSql(
   const lowerAnchor = hasBefore ? "toDateTime({before:UInt32})" : "now()";
   const lowerClause = bounded ? `AND open_time >= ${lowerAnchor} - INTERVAL {days:UInt32} DAY` : "";
 
-  if (interval === "15m") {
+  if (interval === "5m") {
     return `
       SELECT ts, o, hi, lo, c, vol, tb_vol
       FROM (
@@ -159,8 +161,35 @@ export function buildOhlcvSql(
           toString(argMax(volume, ingested_at)) AS vol,
           toString(coalesce(argMax(taker_buy_base_volume, ingested_at), 0)) AS tb_vol
         FROM ${db}.ohlcv
-        WHERE market = '${safeMarket}'
-          AND interval = '15m'
+        WHERE exchange = 'binance'
+          AND market = '${safeMarket}'
+          AND interval = '5m'
+          AND symbol = {sym:String}
+          ${upperClause}
+          ${lowerClause}
+        GROUP BY open_time
+        ORDER BY open_time DESC
+        LIMIT {lim:UInt32}
+      )
+      ORDER BY ts ASC
+    `.trim();
+  }
+
+  if (interval === "15m") {
+    return `
+      SELECT ts, o, hi, lo, c, vol, tb_vol
+      FROM (
+        SELECT
+          toUnixTimestamp(open_time) AS ts,
+          toString(argMax(open, ingested_at)) AS o,
+          toString(argMax(high, ingested_at)) AS hi,
+          toString(argMax(low, ingested_at)) AS lo,
+          toString(argMax(close, ingested_at)) AS c,
+          toString(argMax(volume, ingested_at)) AS vol,
+          toString(coalesce(argMax(taker_buy_base_volume, ingested_at), 0)) AS tb_vol
+        FROM ${db}.ohlcv_15m
+        WHERE exchange = 'binance'
+          AND market = '${safeMarket}'
           AND symbol = {sym:String}
           ${upperClause}
           ${lowerClause}
@@ -199,9 +228,9 @@ export function buildOhlcvSql(
           argMax(close, ingested_at) AS c15,
           argMax(volume, ingested_at) AS v15,
           coalesce(argMax(taker_buy_base_volume, ingested_at), 0) AS tb15
-        FROM ${db}.ohlcv
-        WHERE market = '${safeMarket}'
-          AND interval = '15m'
+        FROM ${db}.ohlcv_15m
+        WHERE exchange = 'binance'
+          AND market = '${safeMarket}'
           AND symbol = {sym:String}
           ${upperClause}
           ${lowerClause}
@@ -249,8 +278,9 @@ export function buildSymbols24hSql(database: string, market: MarketType = "um_fu
           coalesce(argMax(taker_buy_quote_volume, ingested_at), 0) AS tb15,
           coalesce(argMax(trade_count, ingested_at), 0) AS tc15
         FROM ${db}.ohlcv
-        WHERE market = '${safeMarket}'
-          AND interval = '15m'
+        WHERE exchange = 'binance'
+          AND market = '${safeMarket}'
+          AND interval = '5m'
           AND open_time >= now() - INTERVAL 24 HOUR
           AND endsWith(symbol, 'USDT')
         GROUP BY symbol, open_time

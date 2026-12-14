@@ -42,7 +42,7 @@ function buildCacheHeaders(
 
 /**
  * GET /api/klines?symbol=BTCUSDT&market=um_futures&interval=1h&limit=1500&before=<unixSec>&includeForecast=1&horizon=24&lrc=auto&fresh=1
- * Multi-tier LRU + SWR cached OHLCV feed aggregated into 15m/1h/4h/1d with optional server-computed forecast.
+ * Multi-tier LRU + SWR cached OHLCV feed aggregated into 5m/15m/1h/4h/1d with optional server-computed forecast.
  */
 export async function GET(req: Request) {
   const sp = new URL(req.url).searchParams;

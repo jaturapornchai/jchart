@@ -72,6 +72,8 @@ export function resolveFiboLookback(setting: FiboLookbackSetting, interval: Klin
     return Math.max(20, Math.min(500, Math.round(setting)));
   }
   switch (interval) {
+    case "5m":
+      return 180;
     case "15m":
       return 150;
     case "1h":

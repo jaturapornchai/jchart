@@ -42,15 +42,23 @@ test("clickhouse: parseClickHouseSymbols computes 24h change and sorts by quoteV
   assert.ok(parsed[1].priceChangePercent < 0);
 });
 
-test("clickhouse: SQL builders use um_futures 15m source, argMax by ingested_at, and parameterized placeholders", () => {
+test("clickhouse: SQL builders use um_futures ohlcv_15m & 5m source, argMax by ingested_at, and parameterized placeholders", () => {
+  const sql5m = buildOhlcvSql("altcoin", "5m");
+  assert.ok(sql5m.includes("altcoin.ohlcv") && !sql5m.includes("altcoin.ohlcv_15m"));
+  assert.ok(sql5m.includes("exchange = 'binance'") && sql5m.includes("market = 'um_futures'") && sql5m.includes("interval = '5m'"));
+  assert.ok(sql5m.includes("argMax(close, ingested_at)"));
+
   const sql15m = buildOhlcvSql("altcoin", "15m");
-  assert.ok(sql15m.includes("altcoin.ohlcv"));
-  assert.ok(sql15m.includes("market = 'um_futures'"));
+  assert.ok(sql15m.includes("altcoin.ohlcv_15m"));
+  assert.ok(sql15m.includes("exchange = 'binance'") && sql15m.includes("market = 'um_futures'"));
+  assert.ok(!sql15m.includes("interval = '15m'"));
   assert.ok(sql15m.includes("{sym:String}") && sql15m.includes("{lim:UInt32}") && sql15m.includes("{days:UInt32}"));
   assert.ok(sql15m.includes("argMax(close, ingested_at)"));
   assert.ok(!sql15m.includes("any(close)") && !sql15m.includes("any(open)"));
 
   const sql1h = buildOhlcvSql("altcoin", "1h");
+  assert.ok(sql1h.includes("altcoin.ohlcv_15m") && sql1h.includes("exchange = 'binance'"));
+  assert.ok(!sql1h.includes("interval = '15m'"));
   assert.ok(sql1h.includes("toStartOfHour(open_time)"));
   assert.ok(sql1h.includes("argMax(close, ingested_at)"));
   assert.ok(!sql1h.includes("any(close)") && !sql1h.includes("any(open)"));
@@ -60,10 +68,12 @@ test("clickhouse: SQL builders use um_futures 15m source, argMax by ingested_at,
   assert.ok(sql1d.includes("toStartOfDay(open_time)"));
 
   const symSql = buildSymbols24hSql("altcoin");
-  assert.ok(symSql.includes("altcoin.ohlcv") && symSql.includes("INTERVAL 24 HOUR"));
+  assert.ok(symSql.includes("altcoin.ohlcv") && symSql.includes("exchange = 'binance'") && symSql.includes("interval = '5m'"));
+  assert.ok(!symSql.includes("interval = '15m'") && symSql.includes("INTERVAL 24 HOUR"));
   assert.ok(symSql.includes("argMax(close, ingested_at)") && symSql.includes("argMax(quote_volume, ingested_at)"));
   assert.ok(!symSql.includes("any(close)") && !symSql.includes("any(open)"));
 
+  assert.ok(calcLookbackDays("5m", 1500) >= 8);
   assert.ok(calcLookbackDays("15m", 1500) >= 20);
   assert.ok(calcLookbackDays("1h", 1500) >= 69);
   assert.ok(calcLookbackDays("4h", 1500) >= 260);

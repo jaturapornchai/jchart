@@ -21,6 +21,7 @@ function makeCandles(rows: [number, number][]): Candle[] {
 }
 
 test("fibonacci: resolveFiboLookback and detectAutoFiboAnchor detect uptrend and downtrend swings", () => {
+  assert.equal(resolveFiboLookback("auto", "5m"), 180);
   assert.equal(resolveFiboLookback("auto", "15m"), 150);
   assert.equal(resolveFiboLookback("auto", "1h"), 120);
   assert.equal(resolveFiboLookback("auto", "4h"), 100);

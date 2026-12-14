@@ -13,6 +13,7 @@ import { DEFAULT_FAVORITES } from "./workspaceState.ts";
 
 const WARM_TARGETS: readonly { symbol: string; interval: KlineInterval }[] = [
   ...DEFAULT_FAVORITES.map((symbol) => ({ symbol, interval: "1h" as KlineInterval })),
+  { symbol: "BTCUSDT", interval: "5m" },
   { symbol: "BTCUSDT", interval: "15m" },
   { symbol: "ETHUSDT", interval: "15m" },
   { symbol: "BTCUSDT", interval: "4h" },

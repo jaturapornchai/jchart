@@ -153,7 +153,7 @@ import {
 import { ReplayOverlayPrimitive } from "@/lib/replayOverlayPrimitive";
 import { ReplayBar } from "./ReplayBar";
 
-const TF_LABELS: Record<KlineInterval, string> = { "15m": "15m", "1h": "1H", "4h": "4H", "1d": "1D" };
+const TF_LABELS: Record<KlineInterval, string> = { "5m": "5m", "15m": "15m", "1h": "1H", "4h": "4H", "1d": "1D" };
 const MARKET_LABELS: Record<WorkspaceMarket, string> = { um_futures: "Futures", spot: "Spot", alpha: "Alpha" };
 const MARKET_OPTIONS: readonly WorkspaceMarket[] = ["um_futures", "spot", "alpha"];
 const LIVE_PRICE_POLL_MS = 3_000;
@@ -174,6 +174,7 @@ const VISITOR_STORAGE_KEY = "jc_vid_v1";
 const VISITOR_POLL_MS = 60_000;
 const MAX_CLIENT_KLINE_CACHE = 32;
 const CLIENT_KLINE_FRESH_MS: Record<KlineInterval, number> = {
+  "5m": 5_000,
   "15m": 8_000,
   "1h": 12_000,
   "4h": 20_000,

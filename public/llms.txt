@@ -15,5 +15,5 @@
 
 ## Key Endpoints
 - `/` — Full-screen interactive chart & forecast terminal
-- `/api/klines?symbol=BTCUSDT&interval=1h&limit=1500` — Perpetual Futures candlestick feed (`15m`/`1h`/`4h`/`1d`)
+- `/api/klines?symbol=BTCUSDT&interval=1h&limit=1500` — Perpetual Futures candlestick feed (`5m`/`15m`/`1h`/`4h`/`1d`)
 - `/api/symbols` — Active USDT-margined Perpetual pairs sorted by 24h quote volume

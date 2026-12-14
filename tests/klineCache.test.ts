@@ -21,6 +21,8 @@ function makeCandles(count: number, startSec = 1_700_000_000, stepSec = 3600): C
 
 test("klineCache: HIT, STALE, and MISS respect adaptive TTLs", () => {
   const cache = new KlineLruCache(16);
+  const ttl5m = getKlineCacheTtl("5m", false);
+  assert.equal(ttl5m.freshMs, 6_000);
   const ttl1h = getKlineCacheTtl("1h", false);
   assert.equal(ttl1h.freshMs, 15_000);
   assert.equal(ttl1h.staleMs, 300_000);
