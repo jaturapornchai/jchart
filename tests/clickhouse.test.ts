@@ -68,8 +68,8 @@ test("clickhouse: SQL builders use um_futures ohlcv_15m & 5m source, argMax by i
   assert.ok(sql1d.includes("toStartOfDay(open_time)"));
 
   const symSql = buildSymbols24hSql("altcoin");
-  assert.ok(symSql.includes("altcoin.ohlcv") && symSql.includes("exchange = 'binance'") && symSql.includes("interval = '5m'"));
-  assert.ok(!symSql.includes("interval = '15m'") && symSql.includes("INTERVAL 24 HOUR"));
+  assert.ok(symSql.includes("altcoin.ohlcv_15m") && symSql.includes("exchange = 'binance'") && symSql.includes("interval = '15m'"));
+  assert.ok(!symSql.includes("interval = '5m'") && symSql.includes("INTERVAL 24 HOUR"));
   assert.ok(symSql.includes("argMax(close, ingested_at)") && symSql.includes("argMax(quote_volume, ingested_at)"));
   assert.ok(!symSql.includes("any(close)") && !symSql.includes("any(open)"));
 

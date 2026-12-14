@@ -277,10 +277,10 @@ export function buildSymbols24hSql(database: string, market: MarketType = "um_fu
           coalesce(argMax(quote_volume, ingested_at), 0) AS qv15,
           coalesce(argMax(taker_buy_quote_volume, ingested_at), 0) AS tb15,
           coalesce(argMax(trade_count, ingested_at), 0) AS tc15
-        FROM ${db}.ohlcv
+        FROM ${db}.ohlcv_15m
         WHERE exchange = 'binance'
           AND market = '${safeMarket}'
-          AND interval = '5m'
+          AND interval = '15m'
           AND open_time >= now() - INTERVAL 24 HOUR
           AND endsWith(symbol, 'USDT')
         GROUP BY symbol, open_time
